@@ -1,0 +1,26 @@
+[package]
+name = "fusb302"
+description = "no_std FUSB302(B) USB Type-C / PD PHY driver over embedded-hal-async with batched I2C transactions, implementing usbpd-traits"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+# The crates.io name `fusb302` belongs to another crate (0.2.2): pick a new name before any publish.
+publish = false
+
+[features]
+default = []
+## Simulated FUSB302 register model (an embedded-hal-async I2c and INT pin) for host tests.
+sim = ["dep:embedded-hal"]
+defmt = ["dep:defmt", "usbpd-traits/defmt", "embedded-hal-async/defmt-03"]
+
+[dependencies]
+embedded-hal-async = { version = "1.0", default-features = false }
+usbpd-traits = { version = "2.0", default-features = false }
+defmt = { version = "1.0", default-features = false, optional = true }
+embassy-futures = { version = "0.1", default-features = false }
+embedded-hal = { version = "1.0", default-features = false, optional = true }
+
+[dev-dependencies]
+fusb302 = { path = ".", features = ["sim"] }
+futures = { version = "0.3", default-features = false, features = ["executor", "async-await"] }

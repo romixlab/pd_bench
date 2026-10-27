@@ -1,0 +1,27 @@
+# pd_bench: no_std FUSB302 driver and a PC-driven USB PD bench.
+
+default:
+    @just --list
+
+# The tests. `just test`: all of them (test-all), the run of the `tpm land` gate. `just test --changed`: only the
+# workspace crates changed against main and the crates that depend on them (tpm test changed).
+test *flags:
+    if [ "{{flags}}" = "--changed" ]; then tpm test changed -- cargo nextest run --workspace --all-features; else {{just_executable()}} test-all {{flags}}; fi
+
+# Host tests (the driver against its simulated FUSB302) plus a no_std build for an MCU
+test-all:
+    cargo test --workspace --all-features --quiet
+    cargo check -p fusb302 --target thumbv6m-none-eabi
+
+# Format check and clippy without warnings, host and MCU
+lint:
+    cargo fmt --all --check
+    cargo clippy --workspace --all-targets --all-features -- -D warnings
+    cargo clippy -p fusb302 --target thumbv6m-none-eabi -- -D warnings
+
+# Library only so far: nothing to install on this PC
+install: test
+
+# Bring this PC up to main
+deploy:
+    tpm repos pull pd_bench
