@@ -5,6 +5,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-10-27
+
 ### Added
 
 - `fusb302`: `no_std` FUSB302(B) driver over `embedded_hal_async::i2c::I2c` with an optional INT_N `Wait` pin:
