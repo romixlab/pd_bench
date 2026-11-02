@@ -983,3 +983,34 @@ fn usbpd_driver_trait() {
         Err(DriverRxError::Discarded)
     ));
 }
+
+#[test]
+fn a_chip_reset_while_waiting_for_an_attach_is_configured_again() {
+    // SINK-3: the supply dips and every register is back at its reset value: the measure block is off, BC_LVL 00.
+    for (wired, sense) in [(false, VbusSense::None), (true, VbusSense::Chip)] {
+        let sim = Sim::new();
+        sim.set_vbus_wired(wired);
+        let cfg = Config {
+            vbus_sense: sense,
+            ..Config::default()
+        };
+        let mut d = driver_with(&sim, cfg);
+        block_on(d.init()).unwrap();
+        // Without VBUS sense the reset comes in the middle of the wait, which polls CC; with it, before the wait.
+        let t = sim.time_ns() + 500 * MS;
+        let reset_and_attach = async {
+            if sense == VbusSense::None {
+                until(&sim, t).await;
+            }
+            sim.power_on_reset();
+            assert_eq!(sim.reg(regs::addr::POWER), 0x01);
+            sim.attach_source(CcPin::Cc2, RpLevel::Default);
+        };
+        let (a, ()) = block_on(async { join!(d.wait_attached(), reset_and_attach) });
+        let a = a.unwrap();
+        assert_eq!(a.cc, CcPin::Cc2, "{sense:?}");
+        assert_eq!(d.stats().chip_resets, 1, "{sense:?}");
+        assert_eq!(sim.reg(regs::addr::POWER), regs::power::ALL);
+        assert_ne!(sim.reg(regs::addr::SWITCHES1) & regs::switches1::AUTO_CRC, 0);
+    }
+}

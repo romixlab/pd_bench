@@ -67,6 +67,14 @@ another crate (0.2.2): `publish = false` until it gets a free name.
   without a message did: FUSB-9 has to show that the chip takes it, `speculative_read_len = 7` is the way back.
   `Config::first_transaction_read_len` is what a bus has to carry per transaction (23 bytes at the default); on
   ww_i2c that is `max_read_len`, `max_write_read_len` only limits the write of a plain register read.
+- 🧪 FUSB-14 chip reset recovery: a dip of the chip's supply puts every register back at its reset value
+  (§Power Up, Initialization and Reset). Power at 0x01 turns the measure block off (Table 27), so BC_LVL stays 00
+  and no attach comes, and Control0's INT_MASK (0x24, Table 22) keeps INT_N high. Unattached, `wait_attached` reads
+  Mask1 and Power back (1 transaction, Tables 26, 27): at their reset values the chip is configured again as `init`
+  does, without SW_RES, and `Stats::chip_resets` counts it. Checked at the start of each wait and then once a second
+  while it waits, and with VBUS sense also when VBUS is there and no Rp shows. Not on the message paths: an
+  attached chip that resets reads BC_LVL 00 (no VBUS sense: a detach after tPDDebounce, then the check), but with
+  `VbusSense::Chip` and INT_N an attached `receive` still waits on INT_N alone. Sim-tested (SINK-3).
 
 ## Simulator (SIM)
 
@@ -111,11 +119,14 @@ wiring, power sequence and CLI are usb_io_fw HOST-7).
   (`Choice::fallback`). `SinkControl::set_policy` while running requests again. `request_delay` holds the Request back
   after a Source_Capabilities, for testing a source against a late Request.
 
-- 🐛 SINK-3 no attach after the sink's own hard reset (seen once, M1, 2 Nov 2026): a Request sent late got
-  RetryFail, Soft_Reset RetryFail, the sink sent Hard Reset, reported `Detached` and did not attach again in the
-  next 8 s, though Donguru showed `attached`. That run was Donguru's `pd log --restart` with an overridden
-  SenderResponseTimer, which also left Donguru's log empty, so the source side may be the cause; Donguru's own hard
-  resets (7 in a row) were followed by a new attach each time. Reproduce in Donguru's late-Request cases.
+- 🧪 SINK-3 attach after a chip reset: seen once in M1 (2 Nov 2026). A Request and a Soft_Reset got no GoodCRC
+  (Donguru, FW-56), the sink sent Hard Reset and reported `Detached` right away. It did not attach again in the
+  next 8 s, while Donguru showed `attached`. Cause, from the sequence: Donguru takes VBUS away after the hard reset,
+  the ZY12PDN's rail drops from about 3.2 V to the 2.9 V rePort gives on IO0, and the FUSB302B lost its
+  configuration. With Power at its reset value the measure block is off, BC_LVL reads 00 (the detach) and never
+  shows the Rp again, and Donguru, which only looks for Rd, stays `attached`. Fixed by FUSB-14. Sim test
+  `a_chip_reset_after_the_sinks_hard_reset_is_a_detach_and_an_attach`: no GoodCRC, the sink's hard reset, a chip
+  reset, then a detach, an attach and a contract. Not reproduced on hardware yet.
 - 🐛 SINK-4 a TX record's host time is when the TX confirm read came back, not when the message went out: in a
   merged log the rePort's Request shows about 4-5 ms after Donguru received it, after Donguru's Accept and PS_RDY.
   Stamp it when the TX FIFO write returns (the outcome stays from the confirm).

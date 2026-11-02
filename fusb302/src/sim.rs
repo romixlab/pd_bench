@@ -616,6 +616,13 @@ impl Sim {
         })
     }
 
+    /// The chip loses its supply for a moment and starts over (§Power Up, Initialization and Reset): every register
+    /// back to its reset value, both FIFOs and all interrupts cleared, as SW_RES does (Table 28). What the partner
+    /// does on CC and VBUS stays.
+    pub fn power_on_reset(&self) {
+        self.with(|s| s.change_cc(|s| s.sw_reset()))
+    }
+
     /// Let `skip` transactions through, then fail one with a NACK.
     pub fn fail_transaction_after(&self, skip: u32) {
         self.with(|s| s.fail_after = Some(skip))

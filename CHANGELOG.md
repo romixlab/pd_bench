@@ -5,6 +5,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `fusb302`: `Stats::chip_resets`, and `Sim::power_on_reset` for tests (FUSB-14).
+
+### Fixed
+
+- `fusb302`: a chip that lost its configuration to a supply dip is configured again while unattached. Until now it
+  never attached again: its measure block was off and INT_N masked (FUSB-14, SINK-3).
+
 ## [0.2.1] - 2026-11-02
 
 ### Tested

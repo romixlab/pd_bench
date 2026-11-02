@@ -595,3 +595,55 @@ async fn with_vbus_sense_a_hard_reset_is_a_detach_and_an_attach() {
         }
     )));
 }
+
+/// SINK-3: the sink's own hard reset after a Request and a Soft_Reset got no GoodCRC, and the chip loses its supply
+/// as the source takes VBUS away (the ZY12PDN's rail dips when VBUS goes): its registers are back at their reset
+/// values, the measure block off, BC_LVL 00. The sink sees a detach, then must find the chip reset, configure it
+/// again and attach.
+#[tokio::test(start_paused = true)]
+async fn a_chip_reset_after_the_sinks_hard_reset_is_a_detach_and_an_attach() {
+    let sim = Sim::new();
+    let (mut sink, mut events) = sink(&sim, Policy::default()).await;
+    let contract = sink.control().contract();
+    sim.attach_source(CcPin::Cc1, RpLevel::Default);
+    let mut src = Source::new(&sim);
+    let pdos = [fixed_pdo(5_000, 500)];
+    with_sink(&mut sink, async {
+        events.attached().await;
+        negotiate(&mut src, &pdos).await;
+        events.contract(50).await;
+        // The source stops acknowledging (FW-56 on Donguru) and offers again.
+        sim.set_partner_acks(false);
+        src.reset_ids();
+        src.send(SOURCE_CAPS, &pdos);
+        events
+            .until(200, |e| {
+                matches!(
+                    e,
+                    Event::HardReset {
+                        direction: Direction::Tx
+                    }
+                )
+                .then_some(())
+            })
+            .await;
+        sim.set_vbus(false);
+        sim.power_on_reset();
+        sim.set_partner_acks(true);
+        events.until(100, |e| matches!(e, Event::Detached).then_some(())).await;
+        events.attached().await;
+        src.reset_ids();
+        negotiate(&mut src, &pdos).await;
+        events.contract(50).await;
+    })
+    .await;
+    assert!(contract.borrow().is_some());
+    let log = decoded(&events.records());
+    assert!(log.contains(&(Direction::Tx, Outcome::RetryFail, data(DataMessageType::Request))));
+    assert!(log.contains(&(
+        Direction::Tx,
+        Outcome::RetryFail,
+        control(ControlMessageType::SoftReset)
+    )));
+    assert_eq!(sink.phy().stats().chip_resets, 1);
+}

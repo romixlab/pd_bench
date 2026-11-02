@@ -22,6 +22,8 @@ const MAX_PACKET_LEN: usize = MIN_PACKET_LEN - 2 + MAX_MESSAGE_LEN;
 const WRITE_BUF: usize = 1 + 0x10 - 0x02 + 1;
 /// Upper bound on INT wake-ups while waiting for one TX or hard reset to finish.
 const MAX_WAKES: u32 = 64;
+/// While waiting for an attach: how often to look for a chip reset ([`Fusb302::wait_attached`]).
+const CONFIG_CHECK_US: u32 = 1_000_000;
 
 /// Errors of the driver's own API ([`Fusb302::init`], [`Fusb302::attach`], ...).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -299,6 +301,8 @@ pub struct Stats {
     pub rx_second_reads: u32,
     /// Hard resets received.
     pub hard_resets_received: u32,
+    /// Times the chip was found at its reset values while unattached (its supply dipped) and configured again.
+    pub chip_resets: u32,
 }
 
 /// The CC pin with the higher of two Status0 readings (Table 37 BC_LVL) and what its Rp advertises, if any shows one.
@@ -471,7 +475,14 @@ impl<I2C: I2c, D: DelayNs, P: InterruptLine> Fusb302<I2C, D, P> {
         if id[0] & device_id::VERSION_MSB == 0 {
             return Err(Error::UnknownDevice(id[0]));
         }
+        self.configure().await?;
+        Ok(id[0])
+    }
 
+    /// Everything of [`init`](Self::init) after the Device ID: the registers from their reset values to an
+    /// unattached sink in one write, then a status read to clear what that raised. Two transactions.
+    async fn configure(&mut self) -> Result<(), I2C::Error> {
+        use regs::*;
         self.shadow = RESET_VALUES;
         self.oneshot = [0; 0x11];
         self.pending = None;
@@ -509,8 +520,25 @@ impl<I2C: I2c, D: DelayNs, P: InterruptLine> Fusb302<I2C, D, P> {
         // 0x02..=0x0F in one auto-increment write (Figure 14), RESET = PD_RESET last of the PD-related ones.
         self.write_range(addr::SWITCHES0, addr::MASKB).await?;
         // Clear whatever the reset and the configuration raised.
-        self.service(false).await?;
-        Ok(id[0])
+        self.service(false).await
+    }
+
+    /// Unattached: has the chip lost its configuration? A dip of its supply resets every register (§Power Up,
+    /// Initialization and Reset), the measure block goes off with Power (Table 27) and BC_LVL stays 00: no attach
+    /// would ever come. Mask1 (Table 26) and Power read back at their reset values (0x00, 0x01) where ours are never
+    /// that, so one read tells; then the chip is configured again ([`Stats::chip_resets`]) and this is `true`. One
+    /// transaction, three after a reset.
+    async fn check_config(&mut self) -> Result<bool, I2C::Error> {
+        let mut got = [0u8; 2];
+        self.txn(&mut [Operation::Write(&[addr::MASK]), Operation::Read(&mut got)])
+            .await?;
+        let ours = [self.shadow[addr::MASK as usize], self.shadow[addr::POWER as usize]];
+        if got == ours {
+            return Ok(false);
+        }
+        self.stats.chip_resets += 1;
+        self.configure().await?;
+        Ok(true)
     }
 
     /// Find the CC pin with the source's Rp (Rd stays on both): measure CC1, then CC2 (Table 18 MEAS_CC*, Table 37
@@ -567,6 +595,9 @@ impl<I2C: I2c, D: DelayNs, P: InterruptLine> Fusb302<I2C, D, P> {
         if self.cfg.vbus_sense == VbusSense::None {
             return self.wait_attached_cc().await;
         }
+        if self.attached.is_none() {
+            self.check_config().await?;
+        }
         loop {
             self.service(false).await?;
             if self.status.vbus_ok() {
@@ -575,12 +606,16 @@ impl<I2C: I2c, D: DelayNs, P: InterruptLine> Fusb302<I2C, D, P> {
                 }
                 match self.attach().await {
                     Ok(a) => return Ok(a),
-                    Err(Error::NoCc) => {}
+                    // VBUS and no Rp: a source still coming up, or a chip whose measure block went off with a reset.
+                    Err(Error::NoCc) => {
+                        self.check_config().await?;
+                    }
                     Err(e) => return Err(e),
                 }
                 self.delay.delay_us(self.cfg.poll_interval_us).await;
-            } else {
-                self.wait_event(None).await;
+            } else if matches!(self.wait_event(Some(CONFIG_CHECK_US)).await, Woke::Tick) {
+                // A chip reset sets INT_MASK (Control0 0x24, Table 22): INT_N stays high for good after one.
+                self.check_config().await?;
             }
         }
     }
@@ -594,6 +629,7 @@ impl<I2C: I2c, D: DelayNs, P: InterruptLine> Fusb302<I2C, D, P> {
         if let Some(a) = self.attached {
             return Ok(a);
         }
+        self.check_config().await?;
         let (meas1, meas2) = (PDWN1 | PDWN2 | MEAS_CC1, PDWN1 | PDWN2 | MEAS_CC2);
         self.shadow[addr::SWITCHES0 as usize] = meas1;
         self.write_range(addr::SWITCHES0, addr::SWITCHES0).await?;
@@ -601,7 +637,17 @@ impl<I2C: I2c, D: DelayNs, P: InterruptLine> Fusb302<I2C, D, P> {
         let wait = self.cfg.cc_poll_us.max(settle);
         let mut seen = None;
         let mut stable_us = 0u32;
+        // A reset while waiting here: looked for again every second.
+        let mut unchecked_us = 0u32;
         loop {
+            if unchecked_us >= CONFIG_CHECK_US {
+                unchecked_us = 0;
+                if self.check_config().await? {
+                    // configure() measures CC1 already: meas1.
+                    (seen, stable_us) = (None, 0);
+                }
+            }
+            unchecked_us = unchecked_us.saturating_add(wait + settle);
             self.delay.delay_us(wait).await;
             let cc1 = self.read_status0_then(Some(meas2)).await?;
             self.delay.delay_us(settle).await;
