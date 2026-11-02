@@ -11,12 +11,12 @@ another crate (0.2.2): `publish = false` until it gets a free name.
 - 🧪 FUSB-1 init: SW_RES, Device ID check (version 1xxx), unattached sink configuration (Rd on both CC, all power
   incl. oscillator, AUTO_RETRY, auto soft/hard reset off, masks for VBUSOK/CRC_CHK/ALERT/COLLISION and the TX
   outcome) in one 14-register write; 4 transactions.
-- 🧪 FUSB-2 sink attach: VBUSOK, then BC_LVL on CC1 and CC2 (measure switch batched with the read), BMC driver,
-  measure and AUTO_CRC on the Rp side, FIFOs flushed and PD logic reset; Rp level (default, 1.5 A, 3 A). Detach on
-  VBUSOK falling. Source and DRP roles: FUSB-10.
-- 🧪 FUSB-3 receive: status block 0x3C-0x42 + first 7 RX FIFO bytes + Status1 in one transaction, the rest of a data
-  message + CRC + Status1 in a second (control message: 1, data message: 2); queued messages read without waiting;
-  software CRC check; GoodCRC dropped (chip already reported I_TXSENT); cancel safe between transactions;
+- 🧪 FUSB-2 sink attach: VBUSOK (without it: FUSB-12), then BC_LVL on CC1 and CC2 (measure switch batched with the
+  read), BMC driver, measure and AUTO_CRC on the Rp side, FIFOs flushed and PD logic reset; Rp level (default, 1.5 A,
+  3 A). Detach on VBUSOK falling, also the VBUS drop of a Hard Reset: the next `wait_attached` attaches again. A detach does
+  not end a `receive` that is waiting; `attached()` says so. Source and DRP roles: FUSB-10.
+- 🧪 FUSB-3 receive: status block 0x3C-0x42 + first RX FIFO bytes (FUSB-13) + Status1 in one transaction, the rest of a
+  message + CRC + Status1 in a second; queued messages read without waiting; software CRC check; GoodCRC dropped (chip already reported I_TXSENT); cancel safe between transactions;
   `speculative_fifo_read = false` reads the FIFO only after the status (1 more transaction). Open on hardware:
   what an RX FIFO read returns while empty, and whether a message can land between the status and FIFO reads
   (handled: kept when its CRC checks, counted in `rx_race_kept` / `rx_race_dropped`): measure in FUSB-9.
@@ -27,24 +27,44 @@ another crate (0.2.2): `publish = false` until it gets a free name.
   reset in one write; reported to receive and transmit.
 - 🧪 FUSB-6 GoodCRC header: POWERROLE / DATAROLE from the config, SPECREV following the partner's revision (USB PD
   3.2 §6.2.1.1.5) or fixed; N_RETRIES 3 for PD 2.0, 2 for PD 3.x (USB PD 3.2 Table 6.70) or fixed. The register
-  update rides along at the end of the next read transaction (no extra round trip). SPECREV 10 is "Do Not Use" in
+  update rides along at the end of the next read transaction (no extra round trip): after a message read in one
+  transaction that is the status read confirming our answer, so a GoodCRC sent before it still says the old
+  revision, which §6.2.1.1.5 allows. SPECREV 10 is "Do Not Use" in
   Table 19: check on hardware (FUSB-9), `GoodCrcRevision::Fixed(Rev2)` if it misbehaves.
 - 🧪 FUSB-7 `usbpd_traits::Driver` (usbpd-traits 2.0, used by usbpd 3.0): HAS_AUTO_GOOD_CRC, HAS_AUTO_RETRY,
   wait_for_vbus = attach, I2C errors back off a poll interval and report Discarded.
 - 🧪 FUSB-8 `Stats`: transactions in total, per received message (last, max), per transmitted message (last, max),
-  confirm reads, GoodCRCs dropped, CRC mismatches, FIFO desyncs, races kept / dropped, hard resets.
+  confirm reads, GoodCRCs dropped, CRC mismatches, FIFO desyncs, races kept / dropped, second FIFO reads (FUSB-13),
+  hard resets.
 - 💡 FUSB-9 hardware run: ZY12PDN's FUSB302B through rePort (B200A, omarchy-m1), Source_Capabilities -> Request
   against tReceiverResponse 15 ms, transactions from `Stats`; empty-FIFO reads, the RX race and SPECREV 10 checked.
 - 💡 FUSB-10 source and DRP roles: Rp (HOST_CUR) and Rd detection per Table 6, toggle (Table 4).
 - 💡 FUSB-11 SOP' / SOP'' and their debug variants (ENSOP*, RX tokens of Table 42), needs a `Driver` that carries
   the SOP type.
+- 🧪 FUSB-12 attach without VBUS: `Config::vbus_sense = VbusSense::None` for a board whose VBUS pin carries nothing (the
+  ZY12PDN ties it to GND). Attach: BC_LVL on both pins polled every `cc_poll_us` (2 transactions), Rp on one pin for
+  `cc_debounce_us` (tCCDebounce, USB Type-C 2.0 Table 4-31), `wait_for_vbus` returns on it. Detach: `receive` reads
+  Status0 alone every `cc_poll_us` (1 transaction) on top of waiting on INT_N, BC_LVL 00 for `pd_debounce_us`
+  (tPDDebounce, §4.5.2.2.5.2) is a detach. A sample with ACTIVITY set says nothing (Table 37), a received message
+  ends the debounce, VBUS is not looked at, so a Hard Reset is no detach. I_BC_LVL stays masked: it fires on PD
+  signalling too, and a wake-up then starts a FIFO read in the middle of a packet. The message path is the one of
+  FUSB-3/4, polling is the price. Open on hardware (FUSB-9): that ACTIVITY covers the CC pins as read here before
+  attach (AUTO_CRC and TXCC off).
+- 🧪 FUSB-13 speculative read length: `Config::speculative_read_len`, 7..=35 FIFO bytes in the first transaction,
+  default 15: a Source_Capabilities with 1-2 PDOs is 1 transaction instead of 2. `Stats::rx_second_reads` counts the
+  rest. Shorter messages read past their end: bytes of the next packet are kept for it, what an empty FIFO returns is
+  told from them by Status1 and the CRC. So every short message now reads the empty FIFO, which until now only a wake
+  without a message did: FUSB-9 has to show that the chip takes it, `speculative_read_len = 7` is the way back.
+  `Config::first_transaction_read_len` is what a bus has to carry per transaction (23 bytes at the default); on
+  ww_i2c that is `max_read_len`, `max_write_read_len` only limits the write of a plain register read.
 
 ## Simulator (SIM)
 
 - 🧪 SIM-1 `fusb302::sim` (feature `sim`): register-level FUSB302B with a source partner: register map and reset
   values, auto-increment except FIFOs, embedded-hal operation merging, clear-on-read interrupts, INT_N, RX FIFO
   tokens + CRC, TX token parsing, auto GoodCRC from Switches1 (logged), partner GoodCRC or retry failure,
-  SEND_HARD_RESET, flushes, BC_LVL of the measured CC pin, VBUSOK; partner messages mid-transaction (race tests),
-  injected NACKs; transaction counter.
+  SEND_HARD_RESET, flushes, BC_LVL of the measured CC pin and I_BC_LVL, VBUSOK, ACTIVITY with BC_LVL low while the
+  partner signals; a VBUS pin that isn't wired, Rp and VBUS moving on their own (Rp removal, Hard Reset), what an
+  empty RX FIFO reads as; partner messages mid-transaction (race tests), injected NACKs; transaction counter.
 
 ## Dropped and superseded

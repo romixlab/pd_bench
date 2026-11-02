@@ -11,7 +11,8 @@
 //! the CRC after the data (Table 42, §BMC Power Delivery), TX tokens and TXON (Table 41), automatic GoodCRC built
 //! from Switches1 (Table 19), automatic retries ending in I_TXSENT or I_RETRYFAIL (Table 35, §PD Automatic Sending
 //! Retries), SEND_HARD_RESET with I_HARDSENT, the flush and reset bits, BC_LVL of the measured CC pin (Table 37) and
-//! VBUSOK. Not modelled: toggle, the MDAC comparator, VCONN, timing on the wire. The received GoodCRC of our own TX
+//! VBUSOK (or a board whose VBUS pin isn't wired, [`Sim::set_vbus_wired`]), ACTIVITY while the partner signals
+//! ([`Sim::set_cc_activity`]). Not modelled: toggle, the MDAC comparator, VCONN, timing on the wire. The received GoodCRC of our own TX
 //! lands in the RX FIFO like any packet, as the Linux tcpm fusb302 driver expects of the real chip.
 //!
 //! Bus semantics follow embedded-hal: adjacent operations of the same kind in one transaction are merged (one
@@ -123,7 +124,13 @@ pub struct SimCounters {
 struct Partner {
     cc: Option<CcPin>,
     rp: RpLevel,
+    /// Rp on `cc`; off while the source pulls it, or for a moment.
+    rp_on: bool,
     vbus: bool,
+    /// The chip's VBUS pin sees VBUS. Not wired: VBUSOK stays 0 and I_VBUSOK never comes.
+    vbus_wired: bool,
+    /// BMC signalling on `cc`: ACTIVITY set, BC_LVL at the low half of the swing.
+    activity: bool,
     /// Answer our transmissions with GoodCRC.
     acks: bool,
     /// Specification Revision in the partner's GoodCRC header.
@@ -153,6 +160,8 @@ struct State {
     /// Successful transactions left before one fails.
     fail_after: Option<u32>,
     device_id: u8,
+    /// What a read of the empty RX FIFO returns.
+    empty_fifo_byte: u8,
     time_ns: u64,
     waker: Option<Waker>,
 }
@@ -176,7 +185,10 @@ impl State {
             partner: Partner {
                 cc: None,
                 rp: RpLevel::Default,
+                rp_on: false,
                 vbus: false,
+                vbus_wired: true,
+                activity: false,
                 acks: true,
                 revision: 2,
             },
@@ -186,6 +198,7 @@ impl State {
             inject_mid_txn: None,
             fail_after: None,
             device_id: 0x91,
+            empty_fifo_byte: 0,
             time_ns: 0,
             waker: None,
         }
@@ -229,7 +242,11 @@ impl State {
         } else {
             None
         };
-        if self.regs[addr::POWER as usize] & regs::power::PWR2 == 0 || measured.is_none() || measured != self.partner.cc
+        if self.regs[addr::POWER as usize] & regs::power::PWR2 == 0
+            || measured.is_none()
+            || measured != self.partner.cc
+            || !self.partner.rp_on
+            || self.partner.activity
         {
             return 0;
         }
@@ -238,6 +255,30 @@ impl State {
             RpLevel::Current1A5 => 2,
             RpLevel::Current3A0 => 3,
         }
+    }
+
+    /// Change what the measured CC pin shows; I_BC_LVL when BC_LVL moved (Table 39).
+    fn change_cc(&mut self, f: impl FnOnce(&mut Self)) {
+        let before = self.bc_lvl();
+        f(self);
+        if self.bc_lvl() != before {
+            self.interrupt |= regs::interrupt::I_BC_LVL;
+        }
+        self.wake();
+    }
+
+    fn vbus_ok(&self) -> bool {
+        self.partner.vbus && self.partner.vbus_wired
+    }
+
+    /// VBUS moves; I_VBUSOK when the chip sees it pass vVBUSthr.
+    fn set_vbus(&mut self, on: bool) {
+        let before = self.vbus_ok();
+        self.partner.vbus = on;
+        if self.vbus_ok() != before {
+            self.interrupt |= regs::interrupt::I_VBUSOK;
+        }
+        self.wake();
     }
 
     fn read_reg(&mut self, a: u8) -> u8 {
@@ -250,8 +291,11 @@ impl State {
             addr::INTERRUPTB => core::mem::take(&mut self.interruptb),
             addr::STATUS0 => {
                 let mut v = self.bc_lvl();
-                if self.partner.vbus {
+                if self.vbus_ok() {
                     v |= status0::VBUSOK;
+                }
+                if self.partner.activity {
+                    v |= status0::ACTIVITY;
                 }
                 if self.crc_chk {
                     v |= status0::CRC_CHK;
@@ -278,7 +322,7 @@ impl State {
             addr::FIFOS => {
                 if self.rx_len == 0 {
                     self.counters.rx_empty_reads += 1;
-                    return 0;
+                    return self.empty_fifo_byte;
                 }
                 let b = self.rx[self.rx_start];
                 self.rx_start = (self.rx_start + 1) % self.rx.len();
@@ -322,7 +366,8 @@ impl State {
                 }
                 // PD_RESET resets the PD state machines only: nothing to model beyond them being idle.
             }
-            0x02..=0x10 => self.regs[a as usize] = v,
+            addr::SWITCHES0 => self.change_cc(|s| s.regs[a as usize] = v),
+            0x03..=0x10 => self.regs[a as usize] = v,
             addr::FIFOS => {
                 if v == regs::tx_token::TXON {
                     self.start_tx();
@@ -490,25 +535,52 @@ impl Sim {
         })
     }
 
+    /// What a read of the empty RX FIFO returns (default 0; the datasheet doesn't say).
+    pub fn set_empty_fifo_byte(&self, byte: u8) {
+        self.with(|s| s.empty_fifo_byte = byte)
+    }
+
+    /// A board that wires the chip's VBUS pin (default) or one that doesn't: VBUSOK then stays 0 whatever VBUS does.
+    pub fn set_vbus_wired(&self, wired: bool) {
+        self.with(|s| s.partner.vbus_wired = wired)
+    }
+
     /// A source attaches: Rp on `cc` (BC_LVL per `rp`, Table 5) and VBUS up (VBUSOK, I_VBUSOK).
     pub fn attach_source(&self, cc: CcPin, rp: RpLevel) {
         self.with(|s| {
-            s.partner.cc = Some(cc);
-            s.partner.rp = rp;
-            s.partner.vbus = true;
-            s.interrupt |= regs::interrupt::I_VBUSOK;
-            s.wake();
+            s.change_cc(|s| {
+                s.partner.cc = Some(cc);
+                s.partner.rp = rp;
+                s.partner.rp_on = true;
+            });
+            s.set_vbus(true);
         })
     }
 
     /// The source goes away: VBUS down (I_VBUSOK), no Rp.
     pub fn detach(&self) {
         self.with(|s| {
-            s.partner.cc = None;
-            s.partner.vbus = false;
-            s.interrupt |= regs::interrupt::I_VBUSOK;
-            s.wake();
+            s.change_cc(|s| {
+                s.partner.cc = None;
+                s.partner.rp_on = false;
+            });
+            s.set_vbus(false);
         })
+    }
+
+    /// VBUS alone moves, Rp stays: what a Hard Reset does.
+    pub fn set_vbus(&self, on: bool) {
+        self.with(|s| s.set_vbus(on))
+    }
+
+    /// Rp alone comes or goes, on the CC pin the source was attached on; VBUS stays.
+    pub fn set_rp(&self, on: bool) {
+        self.with(|s| s.change_cc(|s| s.partner.rp_on = on))
+    }
+
+    /// The partner signals on CC or stops: ACTIVITY set, and BC_LVL at the low half of the BMC swing (Table 37).
+    pub fn set_cc_activity(&self, on: bool) {
+        self.with(|s| s.change_cc(|s| s.partner.activity = on))
     }
 
     /// Whether the partner answers our messages with GoodCRC (default yes). No: the chip's retries run out and it

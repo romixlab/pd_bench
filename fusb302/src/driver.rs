@@ -13,9 +13,11 @@ pub const MAX_MESSAGE_LEN: usize = 30;
 
 /// Status block 0x3C-0x42 (Status0a .. Interrupt), read in one go with address auto-increment (Figure 15).
 const STATUS_LEN: usize = 7;
-/// First RX FIFO bytes read speculatively: SOP token, 2 header bytes and 4 more, which are the CRC of a control
-/// message or the first data object of a data message (Table 42; §BMC Power Delivery: the CRC follows the data).
-const HEAD_LEN: usize = 7;
+/// Shortest packet in the RX FIFO: SOP token, 2 header bytes, 4 CRC bytes (Table 42; §BMC Power Delivery: the CRC
+/// follows the data).
+const MIN_PACKET_LEN: usize = 7;
+/// Longest packet in the RX FIFO.
+const MAX_PACKET_LEN: usize = MIN_PACKET_LEN - 2 + MAX_MESSAGE_LEN;
 /// Ride-along register writes cover at most 0x02..=0x10.
 const WRITE_BUF: usize = 1 + 0x10 - 0x02 + 1;
 /// Upper bound on INT wake-ups while waiting for one TX or hard reset to finish.
@@ -29,7 +31,7 @@ pub enum Error<E> {
     I2c(E),
     /// Device ID read back with a version code that is not 1xxx (Table 17): no FUSB302 at this address.
     UnknownDevice(u8),
-    /// VBUS is there but neither CC pin sees a source's Rp.
+    /// Neither CC pin sees a source's Rp.
     NoCc,
 }
 
@@ -94,12 +96,28 @@ pub enum GoodCrcRevision {
     Fixed(SpecRevision),
 }
 
+/// What tells the driver a source is attached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum VbusSense {
+    /// The chip's VBUS pin: VBUSOK (Table 37) is the attach and the detach (Table 5, Figure 7). Needs no I2C traffic
+    /// while waiting.
+    Chip,
+    /// The VBUS pin carries nothing useful (a board that ties it to GND): attach and detach come from CC alone. An Rp
+    /// seen on one CC pin for [`Config::cc_debounce_us`] is the attach, Rp gone from it for
+    /// [`Config::pd_debounce_us`] the detach. The driver polls: BC_LVL only speaks for the measured pin, and I_BC_LVL
+    /// also fires on PD signalling, which would start FIFO reads in the middle of a packet.
+    None,
+}
+
 /// Driver settings. Nothing here is board specific beyond the I2C address.
 #[derive(Debug, Clone, Copy)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Config {
     /// 7-bit I2C address, [`regs::DEFAULT_ADDRESS`] (0x22) for the common parts (Table 15).
     pub address: u8,
+    /// Where attach and detach come from.
+    pub vbus_sense: VbusSense,
     /// Power role in the GoodCRC header.
     pub power_role: PowerRole,
     /// Data role in the GoodCRC header.
@@ -110,9 +128,15 @@ pub struct Config {
     /// 3 for PD 2.0 and 2 for PD 3.x (USB PD 3.2 Table 6.70).
     pub retries: Option<u8>,
     /// Read the first RX FIFO bytes in the same transaction as the status block, before knowing a message is
-    /// there: a message then takes 1 (control) or 2 (data) transactions instead of 2 or 3. Off: the FIFO is read
-    /// only after the status block said it is not empty.
+    /// there: a message that fits [`speculative_read_len`](Self::speculative_read_len) then takes 1 transaction, a
+    /// longer one 2, instead of 2 and 3. Off: the FIFO is read only after the status block said it is not empty.
     pub speculative_fifo_read: bool,
+    /// RX FIFO bytes of the first read, 7..=35 (a value outside is taken as the nearest end). A packet is 7 + 4 per
+    /// data object: 15, the default, takes a Source_Capabilities with 2 PDOs in one go. Over 7, every shorter
+    /// message reads past its end: into the next packet, kept for the next message, or into an empty FIFO
+    /// (FUSB-9 still has to show what that returns on the chip; 7 never does it for a message that is there).
+    /// [`first_transaction_read_len`](Self::first_transaction_read_len) says what the I2C bus must carry.
+    pub speculative_read_len: u8,
     /// Check each received message's CRC in software too. Bytes read speculatively from a FIFO that the status
     /// block called empty (a message that arrived during the read) are only kept when this check passes.
     pub check_crc: bool,
@@ -124,6 +148,15 @@ pub struct Config {
     /// Settling time after switching the measure block to the other CC pin, before reading BC_LVL (Table 37: "the
     /// software must measure these at an appropriate time"), in us.
     pub cc_settle_us: u32,
+    /// [`VbusSense::None`]: how long an Rp must stay on one CC pin to count as attached, in us. tCCDebounce is 100 to
+    /// 200 ms (USB Type-C 2.0 Table 4-31); only delays count, so the time on the bus comes on top.
+    pub cc_debounce_us: u32,
+    /// [`VbusSense::None`]: how long Rp must stay away to count as detached, in us. tPDDebounce is 10 to 20 ms (USB
+    /// Type-C 2.0 Table 4-31), and PD traffic can look like no Rp for up to that long (§4.5.2.2.4.2).
+    pub pd_debounce_us: u32,
+    /// [`VbusSense::None`]: period of the look at CC, in us: at both pins while unattached (2 transactions), at the
+    /// attached pin while [`receive`](Fusb302::receive) waits (1 transaction, Status0 alone).
+    pub cc_poll_us: u32,
     /// Wait after SW_RES before the first access, in us.
     pub reset_settle_us: u32,
     /// Give up on a TX that has neither I_TXSENT nor I_RETRYFAIL after this long, in us.
@@ -136,19 +169,36 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             address: regs::DEFAULT_ADDRESS,
+            vbus_sense: VbusSense::Chip,
             power_role: PowerRole::Sink,
             data_role: DataRole::Ufp,
             goodcrc_revision: GoodCrcRevision::FollowPartner,
             retries: None,
             speculative_fifo_read: true,
+            speculative_read_len: 15,
             check_crc: true,
             deliver_good_crc: false,
             poll_interval_us: 1_000,
             cc_settle_us: 1_000,
+            cc_debounce_us: 100_000,
+            pd_debounce_us: 20_000,
+            cc_poll_us: 20_000,
             reset_settle_us: 1_000,
             tx_timeout_us: 20_000,
             hard_reset_timeout_us: 10_000,
         }
+    }
+}
+
+impl Config {
+    /// Bytes the first transaction of a message reads in all (status block, RX FIFO, Status1), for checking a bus
+    /// with a limit per transaction (`max_read_len` of a ww_i2c device).
+    pub fn first_transaction_read_len(&self) -> usize {
+        STATUS_LEN + self.first_read_len() + 1
+    }
+
+    fn first_read_len(&self) -> usize {
+        (self.speculative_read_len as usize).clamp(MIN_PACKET_LEN, MAX_PACKET_LEN)
     }
 }
 
@@ -199,7 +249,7 @@ pub struct Status {
 }
 
 impl Status {
-    /// VBUS above vVBUSthr (Table 37 VBUSOK).
+    /// VBUS above vVBUSthr (Table 37 VBUSOK). Means nothing with [`VbusSense::None`].
     pub fn vbus_ok(&self) -> bool {
         self.status0 & regs::status0::VBUSOK != 0
     }
@@ -244,8 +294,28 @@ pub struct Stats {
     pub rx_race_dropped: u32,
     /// Messages dropped because the caller's buffer was too small.
     pub rx_too_long: u32,
+    /// FIFO reads a message needed after its first one: it was longer than
+    /// [`Config::speculative_read_len`], or that read ended inside it.
+    pub rx_second_reads: u32,
     /// Hard resets received.
     pub hard_resets_received: u32,
+}
+
+/// The CC pin with the higher of two Status0 readings (Table 37 BC_LVL) and what its Rp advertises, if any shows one.
+fn rp_side(cc1: u8, cc2: u8) -> Option<(CcPin, RpLevel)> {
+    let (cc1, cc2) = (cc1 & regs::status0::BC_LVL_MASK, cc2 & regs::status0::BC_LVL_MASK);
+    let (cc, lvl) = if cc1 >= cc2 {
+        (CcPin::Cc1, cc1)
+    } else {
+        (CcPin::Cc2, cc2)
+    };
+    let rp = match lvl {
+        1 => RpLevel::Default,
+        2 => RpLevel::Current1A5,
+        3 => RpLevel::Current3A0,
+        _ => return None,
+    };
+    Some((cc, rp))
 }
 
 /// A received message waiting for [`Fusb302::receive`].
@@ -255,13 +325,34 @@ struct RxMessage {
     len: u8,
 }
 
-/// The first transaction of a data message is done; its rest is still in the FIFO.
+/// Bytes read from the RX FIFO and not used yet: the start of a packet, whose rest may still be in the FIFO.
 #[derive(Debug, Clone, Copy)]
 struct Partial {
-    head: [u8; HEAD_LEN],
-    /// The status block called the FIFO empty when the head was read: keep only with a good CRC.
+    bytes: [u8; MAX_PACKET_LEN],
+    have: u8,
+    /// The status block called the FIFO empty when these were read: keep only with a good CRC.
     raced: bool,
+    /// Status1 called the FIFO empty after they were read: nothing more is coming, and what lies past a packet's
+    /// end may be what an empty FIFO reads as.
+    drained: bool,
     txns: u8,
+}
+
+/// Length of the packet (token, message, CRC) that starts `bytes`, once its header is there.
+fn packet_len(bytes: &[u8]) -> Option<usize> {
+    let header = u16::from_le_bytes([*bytes.get(1)?, *bytes.get(2)?]);
+    Some(MIN_PACKET_LEN + 4 * ((header >> 12) & 0x7) as usize)
+}
+
+/// `bytes` start with a whole packet whose CRC is right.
+fn packet_intact(bytes: &[u8]) -> bool {
+    match packet_len(bytes) {
+        Some(n) if n <= bytes.len() => {
+            let c = &bytes[n - 4..n];
+            crc32(&bytes[1..n - 4]) == u32::from_le_bytes([c[0], c[1], c[2], c[3]])
+        }
+        _ => false,
+    }
 }
 
 /// Interrupt bits collected from clear-on-read registers that nobody has acted on yet.
@@ -293,6 +384,8 @@ pub struct Fusb302<I2C, D, P> {
     status: Status,
     hard_reset_received: bool,
     attached: Option<Attach>,
+    /// [`VbusSense::None`]: Rp was seen gone from the attached pin; time it must still stay gone, in us.
+    rp_gone_left_us: Option<u32>,
     /// The status block last said the RX FIFO is not empty, and it was not read yet.
     rx_pending: bool,
     partial: Option<Partial>,
@@ -316,6 +409,7 @@ impl<I2C: I2c, D: DelayNs, P: InterruptLine> Fusb302<I2C, D, P> {
             status: Status::default(),
             hard_reset_received: false,
             attached: None,
+            rp_gone_left_us: None,
             rx_pending: false,
             partial: None,
             stash: None,
@@ -381,6 +475,7 @@ impl<I2C: I2c, D: DelayNs, P: InterruptLine> Fusb302<I2C, D, P> {
         self.events = Events::default();
         self.hard_reset_received = false;
         self.attached = None;
+        self.rp_gone_left_us = None;
         self.rx_pending = false;
         self.partial = None;
         self.stash = None;
@@ -396,6 +491,9 @@ impl<I2C: I2c, D: DelayNs, P: InterruptLine> Fusb302<I2C, D, P> {
         // INTERRUPT: VBUSOK (attach/detach), CRC_CHK (message received), ALERT (FIFO full), COLLISION (TX not done).
         // ACTIVITY, COMP_CHNG, WAKE and BC_LVL would wake the host for nothing during PD traffic (Table 26).
         s[addr::MASK as usize] = mask::M_ACTIVITY | mask::M_COMP_CHNG | mask::M_WAKE | mask::M_BC_LVL;
+        if self.cfg.vbus_sense == VbusSense::None {
+            s[addr::MASK as usize] |= mask::M_VBUSOK;
+        }
         s[addr::POWER as usize] = power::ALL;
         // INTERRUPTA: TX outcome and hard resets; no toggle, no VCONN, soft resets come as messages (Table 30).
         s[addr::MASKA as usize] = maska::M_OCP_TEMP | maska::M_TOGDONE | maska::M_SOFTRST;
@@ -414,36 +512,35 @@ impl<I2C: I2c, D: DelayNs, P: InterruptLine> Fusb302<I2C, D, P> {
 
     /// Find the CC pin with the source's Rp (Rd stays on both): measure CC1, then CC2 (Table 18 MEAS_CC*, Table 37
     /// BC_LVL), then put BMC, measure and automatic GoodCRC on the higher one and reset the PD logic (Tables 19,
-    /// 23, 28). Needs VBUS (Table 5: attach is VBUSOK). Three transactions plus two settling delays.
+    /// 23, 28). Table 5 asks for VBUSOK first, [`wait_attached`](Self::wait_attached) sees to that or, with
+    /// [`VbusSense::None`], to the debounce. Three transactions plus two settling delays.
     pub async fn attach(&mut self) -> Result<Attach, Error<I2C::Error>> {
         use regs::*;
         let pd = switches0::PDWN1 | switches0::PDWN2;
         self.shadow[addr::SWITCHES0 as usize] = pd | switches0::MEAS_CC1;
         self.write_range(addr::SWITCHES0, addr::SWITCHES0).await?;
         self.delay.delay_us(self.cfg.cc_settle_us).await;
-        let cc1 = self.read_bc_lvl_then(Some(pd | switches0::MEAS_CC2)).await?;
+        let cc1 = self.read_status0_then(Some(pd | switches0::MEAS_CC2)).await?;
         self.delay.delay_us(self.cfg.cc_settle_us).await;
-        let cc2 = self.read_bc_lvl_then(None).await?;
-        let (cc, lvl) = if cc1 >= cc2 {
-            (CcPin::Cc1, cc1)
-        } else {
-            (CcPin::Cc2, cc2)
-        };
-        let rp = match lvl {
-            1 => RpLevel::Default,
-            2 => RpLevel::Current1A5,
-            3 => RpLevel::Current3A0,
-            _ => {
+        let cc2 = self.read_status0_then(None).await?;
+        match rp_side(cc1, cc2) {
+            Some((cc, rp)) => Ok(self.connect(cc, rp).await?),
+            None => {
                 self.shadow[addr::SWITCHES0 as usize] = pd | switches0::MEAS_CC1;
                 self.write_range(addr::SWITCHES0, addr::SWITCHES0).await?;
-                return Err(Error::NoCc);
+                Err(Error::NoCc)
             }
-        };
+        }
+    }
+
+    /// Put BMC, measure and automatic GoodCRC on `cc`, flush both FIFOs and reset the PD logic.
+    async fn connect(&mut self, cc: CcPin, rp: RpLevel) -> Result<Attach, I2C::Error> {
+        use regs::*;
         let (meas, txcc) = match cc {
             CcPin::Cc1 => (switches0::MEAS_CC1, switches1::TXCC1),
             CcPin::Cc2 => (switches0::MEAS_CC2, switches1::TXCC2),
         };
-        self.shadow[addr::SWITCHES0 as usize] = pd | meas;
+        self.shadow[addr::SWITCHES0 as usize] = switches0::PDWN1 | switches0::PDWN2 | meas;
         let sw1 = self.shadow[addr::SWITCHES1 as usize] & !(switches1::TXCC1 | switches1::TXCC2);
         self.shadow[addr::SWITCHES1 as usize] = sw1 | switches1::AUTO_CRC | txcc;
         self.oneshot[addr::CONTROL0 as usize] |= control0::TX_FLUSH;
@@ -453,14 +550,19 @@ impl<I2C: I2c, D: DelayNs, P: InterruptLine> Fusb302<I2C, D, P> {
         self.rx_pending = false;
         self.partial = None;
         self.stash = None;
+        self.rp_gone_left_us = None;
         let a = Attach { cc, rp };
         self.attached = Some(a);
         Ok(a)
     }
 
-    /// Wait until VBUS is valid and a source is attached: VBUSOK (Table 37), then [`attach`](Self::attach) if that
-    /// was not done since the last detach.
+    /// Wait until a source is attached, then [`attach`](Self::attach) if that was not done since the last detach.
+    /// With [`VbusSense::Chip`] that is VBUSOK (Table 37), with [`VbusSense::None`] an Rp on one CC pin for
+    /// [`Config::cc_debounce_us`].
     pub async fn wait_attached(&mut self) -> Result<Attach, Error<I2C::Error>> {
+        if self.cfg.vbus_sense == VbusSense::None {
+            return self.wait_attached_cc().await;
+        }
         loop {
             self.service(false).await?;
             if self.status.vbus_ok() {
@@ -474,7 +576,46 @@ impl<I2C: I2c, D: DelayNs, P: InterruptLine> Fusb302<I2C, D, P> {
                 }
                 self.delay.delay_us(self.cfg.poll_interval_us).await;
             } else {
-                self.wait_event(false).await;
+                self.wait_event(None).await;
+            }
+        }
+    }
+
+    /// AttachWait.SNK without VBUS (USB Type-C 2.0 §4.5.2.2.4.2): poll BC_LVL on both pins until one shows an Rp for
+    /// the debounce time. Each sample is 2 transactions, the switch to the other pin riding on each read. A sample
+    /// taken while ACTIVITY is set says nothing: BC_LVL is only valid without signalling on CC (Table 37).
+    async fn wait_attached_cc(&mut self) -> Result<Attach, Error<I2C::Error>> {
+        use regs::switches0::{MEAS_CC1, MEAS_CC2, PDWN1, PDWN2};
+        self.service(false).await?;
+        if let Some(a) = self.attached {
+            return Ok(a);
+        }
+        let (meas1, meas2) = (PDWN1 | PDWN2 | MEAS_CC1, PDWN1 | PDWN2 | MEAS_CC2);
+        self.shadow[addr::SWITCHES0 as usize] = meas1;
+        self.write_range(addr::SWITCHES0, addr::SWITCHES0).await?;
+        let settle = self.cfg.cc_settle_us;
+        let wait = self.cfg.cc_poll_us.max(settle);
+        let mut seen = None;
+        let mut stable_us = 0u32;
+        loop {
+            self.delay.delay_us(wait).await;
+            let cc1 = self.read_status0_then(Some(meas2)).await?;
+            self.delay.delay_us(settle).await;
+            let cc2 = self.read_status0_then(Some(meas1)).await?;
+            if (cc1 | cc2) & regs::status0::ACTIVITY != 0 {
+                continue;
+            }
+            match rp_side(cc1, cc2) {
+                Some((cc, rp)) if seen == Some(cc) => {
+                    stable_us = stable_us.saturating_add(wait + settle);
+                    if stable_us >= self.cfg.cc_debounce_us {
+                        return Ok(self.connect(cc, rp).await?);
+                    }
+                }
+                side => {
+                    seen = side.map(|(cc, _)| cc);
+                    stable_us = 0;
+                }
             }
         }
     }
@@ -497,7 +638,12 @@ impl<I2C: I2c, D: DelayNs, P: InterruptLine> Fusb302<I2C, D, P> {
                 return Err(RxError::HardReset);
             }
             if !self.rx_pending && self.partial.is_none() {
-                self.wait_event(false).await;
+                let cc_tick = self.cc_watch_us();
+                let woke = self.wait_event(cc_tick).await;
+                if cc_tick.is_some() && matches!(woke, Woke::Tick) {
+                    self.look_at_cc().await.map_err(RxError::I2c)?;
+                    continue;
+                }
             }
             self.service(true).await.map_err(RxError::I2c)?;
         }
@@ -547,7 +693,7 @@ impl<I2C: I2c, D: DelayNs, P: InterruptLine> Fusb302<I2C, D, P> {
         let mut left = self.cfg.hard_reset_timeout_us;
         let mut wakes = 0;
         loop {
-            match self.wait_event(true).await {
+            match self.wait_event(Some(self.cfg.poll_interval_us)).await {
                 Woke::Int => wakes += 1,
                 Woke::Tick => left = left.saturating_sub(self.cfg.poll_interval_us),
             }
@@ -564,7 +710,8 @@ impl<I2C: I2c, D: DelayNs, P: InterruptLine> Fusb302<I2C, D, P> {
         }
     }
 
-    /// Wait for VBUS (Table 37 VBUSOK) and attach. I2C errors are retried after a poll interval.
+    /// Wait for a source as [`wait_attached`](Self::wait_attached) does (VBUS or, with [`VbusSense::None`], CC) and
+    /// attach. I2C errors are retried after a poll interval.
     pub async fn wait_for_vbus(&mut self) {
         while self.wait_attached().await.is_err() {
             self.delay.delay_us(self.cfg.poll_interval_us).await;
@@ -578,7 +725,7 @@ impl<I2C: I2c, D: DelayNs, P: InterruptLine> Fusb302<I2C, D, P> {
         let mut left = timeout_us;
         let mut wakes = 0;
         loop {
-            match self.wait_event(true).await {
+            match self.wait_event(Some(self.cfg.poll_interval_us)).await {
                 Woke::Int => wakes += 1,
                 Woke::Tick => left = left.saturating_sub(self.cfg.poll_interval_us),
             }
@@ -606,14 +753,13 @@ impl<I2C: I2c, D: DelayNs, P: InterruptLine> Fusb302<I2C, D, P> {
         }
     }
 
-    /// Wait for INT_N low. Without a line, or with `tick`, also return after one poll interval.
-    async fn wait_event(&mut self, tick: bool) -> Woke {
-        let us = self.cfg.poll_interval_us;
-        if !P::PRESENT {
+    /// Wait for INT_N low. Without a line also return after one poll interval, with `tick_us` after that long.
+    async fn wait_event(&mut self, tick_us: Option<u32>) -> Woke {
+        let us = tick_us.unwrap_or(self.cfg.poll_interval_us);
+        let woke = if !P::PRESENT {
             self.delay.delay_us(us).await;
-            return Woke::Tick;
-        }
-        if tick {
+            Woke::Tick
+        } else if tick_us.is_some() {
             match select(self.int.wait_low(), self.delay.delay_us(us)).await {
                 Either::First(true) => Woke::Int,
                 Either::First(false) => {
@@ -627,20 +773,81 @@ impl<I2C: I2c, D: DelayNs, P: InterruptLine> Fusb302<I2C, D, P> {
         } else {
             self.delay.delay_us(us).await;
             Woke::Tick
+        };
+        if let (Woke::Tick, Some(left)) = (&woke, &mut self.rp_gone_left_us) {
+            *left = left.saturating_sub(us);
         }
+        woke
+    }
+
+    /// How long [`receive`](Self::receive) waits on INT_N before looking at CC: only with [`VbusSense::None`], only
+    /// attached, and not without a line, whose polling reads the status block anyway.
+    fn cc_watch_us(&self) -> Option<u32> {
+        if !P::PRESENT || self.cfg.vbus_sense != VbusSense::None || self.attached.is_none() {
+            return None;
+        }
+        Some(match self.rp_gone_left_us {
+            Some(_) => self.cfg.poll_interval_us,
+            None => self.cfg.cc_poll_us,
+        })
+    }
+
+    /// Read Status0 alone: no FIFO and no clear-on-read register, so nothing that belongs to the message path.
+    async fn look_at_cc(&mut self) -> Result<(), I2C::Error> {
+        let s0 = self.read_status0_then(None).await?;
+        self.status.status0 = s0;
+        self.watch_rp(s0);
+        // Nothing else will take this out: after a detach INT_N may stay quiet for good.
+        if let Some((lo, hi)) = self.pending {
+            self.write_range(lo, hi).await?;
+        }
+        Ok(())
+    }
+
+    /// Attached.SNK monitoring CC (USB Type-C 2.0 §4.5.2.2.5.2): detached once CC stays below vRd-USB (BC_LVL 00,
+    /// Table 37) for the debounce time. BC_LVL means nothing while ACTIVITY is set (Table 37), and a sample during a
+    /// packet's first transitions, before ACTIVITY rises, cannot last the debounce (§4.5.2.2.4.2). A Hard Reset
+    /// takes VBUS away but not Rp, and VBUS is not looked at here: it is no detach, as the same section wants.
+    fn watch_rp(&mut self, status0: u8) {
+        use regs::status0::{ACTIVITY, BC_LVL_MASK};
+        if self.cfg.vbus_sense != VbusSense::None || self.attached.is_none() {
+            return;
+        }
+        if status0 & (ACTIVITY | BC_LVL_MASK) != 0 {
+            self.rp_gone_left_us = None;
+            return;
+        }
+        match self.rp_gone_left_us {
+            None => self.rp_gone_left_us = Some(self.cfg.pd_debounce_us),
+            Some(0) => self.detached(),
+            Some(_) => {}
+        }
+    }
+
+    /// Detached (Table 5): stop acknowledging; the next attach picks the CC pin again.
+    fn detached(&mut self) {
+        use regs::switches1;
+        self.attached = None;
+        self.rp_gone_left_us = None;
+        let sw1 = self.shadow[addr::SWITCHES1 as usize];
+        self.shadow[addr::SWITCHES1 as usize] = sw1 & !(switches1::AUTO_CRC | switches1::TXCC1 | switches1::TXCC2);
+        self.queue_write(addr::SWITCHES1, addr::SWITCHES1);
     }
 
     /// One look at the chip: finish a half-read message, or read the status block (and, with `fifo` and
     /// speculation on, the first FIFO bytes) in one transaction, act on what it says, and read a message to its end.
     async fn service(&mut self, fifo: bool) -> Result<(), I2C::Error> {
-        if let Some(p) = self.partial.take() {
-            return self.finish_data(p).await;
+        if self.stash.is_none()
+            && let Some(p) = self.partial.take()
+        {
+            return self.take_packet(p).await;
         }
         // Only one message is held; with one waiting the FIFO is left alone.
         let fifo = fifo && self.stash.is_none();
         let spec = fifo && self.cfg.speculative_fifo_read;
         let mut st = [0u8; STATUS_LEN];
-        let mut head = [0u8; HEAD_LEN];
+        let mut head = [0u8; MAX_PACKET_LEN];
+        let n = self.cfg.first_read_len();
         let mut after = [0u8; 1];
         let mut wbuf = [0u8; WRITE_BUF];
         let wn = self.pending_bytes(&mut wbuf);
@@ -654,7 +861,7 @@ impl<I2C: I2c, D: DelayNs, P: InterruptLine> Fusb302<I2C, D, P> {
                     Operation::Write(&s0a),
                     Operation::Read(&mut st),
                     Operation::Write(&ff),
-                    Operation::Read(&mut head),
+                    Operation::Read(&mut head[..n]),
                     Operation::Write(&s1),
                     Operation::Read(&mut after),
                     Operation::Write(w),
@@ -666,7 +873,7 @@ impl<I2C: I2c, D: DelayNs, P: InterruptLine> Fusb302<I2C, D, P> {
                     Operation::Write(&s0a),
                     Operation::Read(&mut st),
                     Operation::Write(&ff),
-                    Operation::Read(&mut head),
+                    Operation::Read(&mut head[..n]),
                     Operation::Write(&s1),
                     Operation::Read(&mut after),
                 ])
@@ -690,16 +897,23 @@ impl<I2C: I2c, D: DelayNs, P: InterruptLine> Fusb302<I2C, D, P> {
             let after_empty = after[0] & regs::status1::RX_EMPTY != 0;
             self.rx_pending = !after_empty;
             let sop = head[0] & regs::rx_token::MASK == regs::rx_token::SOP;
+            let p = Partial {
+                bytes: head,
+                have: n as u8,
+                raced: before_empty,
+                drained: after_empty,
+                txns: 1,
+            };
             if !before_empty {
                 if sop {
-                    return self.take_head(head, false, 1).await;
+                    return self.take_packet(p).await;
                 }
                 self.stats.rx_desync += 1;
                 return self.flush_rx().await;
             }
             if sop {
                 // The FIFO filled while it was read: these bytes may be the start of a real message.
-                return self.take_head(head, true, 1).await;
+                return self.take_packet(p).await;
             }
             Ok(())
         } else if fifo && !before_empty {
@@ -709,7 +923,7 @@ impl<I2C: I2c, D: DelayNs, P: InterruptLine> Fusb302<I2C, D, P> {
             let r = if wn > 0 {
                 self.txn(&mut [
                     Operation::Write(&ff),
-                    Operation::Read(&mut head),
+                    Operation::Read(&mut head[..n]),
                     Operation::Write(&s1),
                     Operation::Read(&mut after),
                     Operation::Write(w),
@@ -718,7 +932,7 @@ impl<I2C: I2c, D: DelayNs, P: InterruptLine> Fusb302<I2C, D, P> {
             } else {
                 self.txn(&mut [
                     Operation::Write(&ff),
-                    Operation::Read(&mut head),
+                    Operation::Read(&mut head[..n]),
                     Operation::Write(&s1),
                     Operation::Read(&mut after),
                 ])
@@ -730,7 +944,14 @@ impl<I2C: I2c, D: DelayNs, P: InterruptLine> Fusb302<I2C, D, P> {
             }
             self.rx_pending = after[0] & regs::status1::RX_EMPTY == 0;
             if head[0] & regs::rx_token::MASK == regs::rx_token::SOP {
-                return self.take_head(head, false, 2).await;
+                let p = Partial {
+                    bytes: head,
+                    have: n as u8,
+                    raced: false,
+                    drained: !self.rx_pending,
+                    txns: 2,
+                };
+                return self.take_packet(p).await;
             }
             self.stats.rx_desync += 1;
             self.flush_rx().await
@@ -751,65 +972,89 @@ impl<I2C: I2c, D: DelayNs, P: InterruptLine> Fusb302<I2C, D, P> {
         };
         self.events.interrupta |= st[2];
         self.events.interrupt |= st[6];
+        self.watch_rp(st[4]);
         if self.events.interrupta & interrupta::I_HARDRST != 0 {
             self.events.interrupta &= !interrupta::I_HARDRST;
             self.stats.hard_resets_received += 1;
             self.hard_reset_received = true;
+            self.rp_gone_left_us = None;
             self.reset_pd_logic().await?;
             return Ok(false);
         }
         if self.events.interrupt & interrupt::I_VBUSOK != 0 {
             self.events.interrupt &= !interrupt::I_VBUSOK;
-            if !self.status.vbus_ok() && self.attached.take().is_some() {
-                // Detached (Table 5): stop acknowledging; the next attach picks the CC pin again.
-                let sw1 = self.shadow[addr::SWITCHES1 as usize];
-                self.shadow[addr::SWITCHES1 as usize] =
-                    sw1 & !(switches1::AUTO_CRC | switches1::TXCC1 | switches1::TXCC2);
-                self.queue_write(addr::SWITCHES1, addr::SWITCHES1);
+            if self.cfg.vbus_sense == VbusSense::Chip && !self.status.vbus_ok() && self.attached.is_some() {
+                self.detached();
             }
         }
         Ok(true)
     }
 
-    /// The first FIFO bytes of a message are read: complete a control message, read the rest of a data message.
-    async fn take_head(&mut self, head: [u8; HEAD_LEN], raced: bool, txns: u8) -> Result<(), I2C::Error> {
-        let header = u16::from_le_bytes([head[1], head[2]]);
-        let ndo = ((header >> 12) & 0x7) as usize;
-        if ndo == 0 {
-            let mut m = RxMessage {
-                buf: [0; MAX_MESSAGE_LEN],
-                len: 2,
-            };
-            m.buf[..2].copy_from_slice(&head[1..3]);
-            let crc = u32::from_le_bytes([head[3], head[4], head[5], head[6]]);
-            return self.finish(m, crc, raced, txns).await;
-        }
-        if !raced {
-            // Known good: let a revision change ride along on the transaction that reads the rest.
-            self.note_revision(header);
-        }
-        self.finish_data(Partial { head, raced, txns }).await
+    /// Make a message of the packet that starts `p`: read what is missing from the FIFO, and keep whatever the read
+    /// took past the packet's end for the next one.
+    async fn take_packet(&mut self, mut p: Partial) -> Result<(), I2C::Error> {
+        let total = loop {
+            let known = packet_len(&p.bytes[..p.have as usize]);
+            let want = known.unwrap_or(MIN_PACKET_LEN);
+            if (p.have as usize) < want {
+                if !p.raced && want > MIN_PACKET_LEN {
+                    // Known good: let a revision change ride along on the transaction that reads the rest.
+                    self.note_revision(u16::from_le_bytes([p.bytes[1], p.bytes[2]]));
+                }
+                self.read_more(&mut p, want).await?;
+            }
+            if let Some(total) = known {
+                break total;
+            }
+        };
+        let len = total - 5;
+        let mut m = RxMessage {
+            buf: [0; MAX_MESSAGE_LEN],
+            len: len as u8,
+        };
+        m.buf[..len].copy_from_slice(&p.bytes[1..1 + len]);
+        let c = &p.bytes[1 + len..total];
+        let crc = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+        // Before `finish`: a flush there voids this too.
+        self.partial = Self::carry(&p, total);
+        self.finish(m, crc, p.raced, p.txns).await
     }
 
-    /// Second transaction of a data message: the remaining data objects and the CRC, plus Status1 to know whether
-    /// another message follows.
-    async fn finish_data(&mut self, p: Partial) -> Result<(), I2C::Error> {
-        let header = u16::from_le_bytes([p.head[1], p.head[2]]);
-        let ndo = ((header >> 12) & 0x7) as usize;
-        let rest_len = ndo * 4; // data objects minus the 4 bytes in the head, plus 4 CRC bytes
-        let mut rest = [0u8; MAX_MESSAGE_LEN - 2];
+    /// What of `p` lies past the packet of `total` bytes, if it is the start of another one. With the FIFO drained
+    /// only a whole packet with a good CRC is: anything else is what the empty FIFO read as. Otherwise a wrong token
+    /// can still be such bytes, followed by a message that arrived after them: the next read will tell.
+    fn carry(p: &Partial, total: usize) -> Option<Partial> {
+        let rest = &p.bytes[total..p.have as usize];
+        let sop = *rest.first()? & regs::rx_token::MASK == regs::rx_token::SOP;
+        if !sop || (p.drained && !packet_intact(rest)) {
+            return None;
+        }
+        let mut bytes = [0u8; MAX_PACKET_LEN];
+        bytes[..rest.len()].copy_from_slice(rest);
+        Some(Partial {
+            bytes,
+            have: rest.len() as u8,
+            raced: false,
+            drained: p.drained,
+            txns: 0,
+        })
+    }
+
+    /// Read `p`'s packet up to `want` bytes, plus Status1 to know whether another message follows.
+    async fn read_more(&mut self, p: &mut Partial, want: usize) -> Result<(), I2C::Error> {
         let mut after = [0u8; 1];
         let mut wbuf = [0u8; WRITE_BUF];
         let wn = self.pending_bytes(&mut wbuf);
         let ff = [addr::FIFOS];
         let s1 = [addr::STATUS1];
         let w = &wbuf[..wn];
-        // Keep the head if this transaction is cancelled or fails: the next call starts over from here.
-        self.partial = Some(p);
+        // Keep what we have if this transaction is cancelled or fails: the next call starts over from here.
+        self.partial = Some(*p);
+        let more = &mut p.bytes[p.have as usize..want];
         let r = if wn > 0 {
             self.txn(&mut [
                 Operation::Write(&ff),
-                Operation::Read(&mut rest[..rest_len]),
+                Operation::Read(more),
                 Operation::Write(&s1),
                 Operation::Read(&mut after),
                 Operation::Write(w),
@@ -818,7 +1063,7 @@ impl<I2C: I2c, D: DelayNs, P: InterruptLine> Fusb302<I2C, D, P> {
         } else {
             self.txn(&mut [
                 Operation::Write(&ff),
-                Operation::Read(&mut rest[..rest_len]),
+                Operation::Read(more),
                 Operation::Write(&s1),
                 Operation::Read(&mut after),
             ])
@@ -830,21 +1075,19 @@ impl<I2C: I2c, D: DelayNs, P: InterruptLine> Fusb302<I2C, D, P> {
             self.pending_sent();
         }
         self.rx_pending = after[0] & regs::status1::RX_EMPTY == 0;
-        let len = 2 + ndo * 4;
-        let mut m = RxMessage {
-            buf: [0; MAX_MESSAGE_LEN],
-            len: len as u8,
-        };
-        m.buf[..2].copy_from_slice(&p.head[1..3]);
-        m.buf[2..6].copy_from_slice(&p.head[3..7]);
-        m.buf[6..len].copy_from_slice(&rest[..rest_len - 4]);
-        let c = &rest[rest_len - 4..rest_len];
-        let crc = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
-        self.finish(m, crc, p.raced, p.txns + 1).await
+        p.have = want as u8;
+        p.drained = !self.rx_pending;
+        p.txns += 1;
+        self.stats.rx_second_reads += 1;
+        Ok(())
     }
 
     async fn finish(&mut self, m: RxMessage, crc: u32, raced: bool, txns: u8) -> Result<(), I2C::Error> {
         let good = crc32(&m.buf[..m.len as usize]) == crc;
+        if good {
+            // A partner that just talked is there, whatever a sample of BC_LVL said.
+            self.rp_gone_left_us = None;
+        }
         if raced {
             if !(good && self.cfg.check_crc) {
                 self.stats.rx_race_dropped += 1;
@@ -922,8 +1165,8 @@ impl<I2C: I2c, D: DelayNs, P: InterruptLine> Fusb302<I2C, D, P> {
         self.shadow[addr::CONTROL3 as usize] = c3 | (retries << control3::N_RETRIES_SHIFT);
     }
 
-    /// Read BC_LVL (Table 37) and, in the same transaction, write Switches0 = `then`.
-    async fn read_bc_lvl_then(&mut self, then: Option<u8>) -> Result<u8, I2C::Error> {
+    /// Read Status0 (Table 37) and, in the same transaction, write Switches0 = `then`.
+    async fn read_status0_then(&mut self, then: Option<u8>) -> Result<u8, I2C::Error> {
         let mut s0 = [0u8];
         match then {
             Some(sw0) => {
@@ -940,7 +1183,7 @@ impl<I2C: I2c, D: DelayNs, P: InterruptLine> Fusb302<I2C, D, P> {
                     .await?
             }
         }
-        Ok(s0[0] & regs::status0::BC_LVL_MASK)
+        Ok(s0[0])
     }
 
     /// Flush the RX FIFO (Table 23 RX_FLUSH); whatever was in it is lost.

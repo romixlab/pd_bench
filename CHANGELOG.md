@@ -5,6 +5,24 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `fusb302`: `Config::vbus_sense` with `VbusSense::None` for boards without VBUS on the chip: attach after an Rp on one
+  CC pin for `cc_debounce_us`, detach after Rp is gone for `pd_debounce_us`, polled every `cc_poll_us`; a Hard Reset
+  is not a detach (FUSB-12).
+- `fusb302`: `Config::speculative_read_len` sets how many RX FIFO bytes the first transaction reads,
+  `Config::first_transaction_read_len` what that means for the bus, `Stats::rx_second_reads` how often a message
+  needed another read (FUSB-13).
+- `fusb302::sim`: a VBUS pin that isn't wired, Rp and VBUS moving on their own, ACTIVITY and I_BC_LVL, the byte an
+  empty RX FIFO reads as (SIM-1).
+
+### Changed
+
+- `fusb302`: the first read takes 15 RX FIFO bytes instead of 7, so a Source_Capabilities with 1-2 PDOs costs 1
+  transaction. Short messages now read past their end, also into an empty FIFO; `speculative_read_len = 7` keeps the
+  old length. After a message read in 1 transaction the GoodCRC revision update goes out with the next status read
+  (FUSB-13, FUSB-6).
+
 ## [0.1.0] - 2026-10-27
 
 ### Added
