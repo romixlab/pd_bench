@@ -5,6 +5,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-11-02
+
 ### Added
 
 - `fusb302`: `Config::vbus_sense` with `VbusSense::None` for boards without VBUS on the chip: attach after an Rp on one
