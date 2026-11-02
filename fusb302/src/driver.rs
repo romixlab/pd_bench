@@ -383,6 +383,8 @@ pub struct Fusb302<I2C, D, P> {
     events: Events,
     status: Status,
     hard_reset_received: bool,
+    /// A detach that [`receive`](Fusb302::receive) has not reported yet.
+    detach_unreported: bool,
     attached: Option<Attach>,
     /// [`VbusSense::None`]: Rp was seen gone from the attached pin; time it must still stay gone, in us.
     rp_gone_left_us: Option<u32>,
@@ -408,6 +410,7 @@ impl<I2C: I2c, D: DelayNs, P: InterruptLine> Fusb302<I2C, D, P> {
             events: Events::default(),
             status: Status::default(),
             hard_reset_received: false,
+            detach_unreported: false,
             attached: None,
             rp_gone_left_us: None,
             rx_pending: false,
@@ -551,6 +554,7 @@ impl<I2C: I2c, D: DelayNs, P: InterruptLine> Fusb302<I2C, D, P> {
         self.partial = None;
         self.stash = None;
         self.rp_gone_left_us = None;
+        self.detach_unreported = false;
         let a = Attach { cc, rp };
         self.attached = Some(a);
         Ok(a)
@@ -622,7 +626,8 @@ impl<I2C: I2c, D: DelayNs, P: InterruptLine> Fusb302<I2C, D, P> {
 
     /// Receive one SOP message into `buf` (header + data objects, no CRC) and return its length. Waits on INT_N
     /// (or polls). A data message costs 2 transactions, a control message 1 (speculative FIFO read on). Cancel
-    /// safe between transactions: a message half read stays in the driver for the next call.
+    /// safe between transactions: a message half read stays in the driver for the next call. A detach seen while
+    /// waiting (or since the last call) ends it with [`RxError::Detached`].
     pub async fn receive(&mut self, buf: &mut [u8]) -> Result<usize, RxError<I2C::Error>> {
         loop {
             if let Some(m) = self.stash.take() {
@@ -636,6 +641,9 @@ impl<I2C: I2c, D: DelayNs, P: InterruptLine> Fusb302<I2C, D, P> {
             }
             if core::mem::take(&mut self.hard_reset_received) {
                 return Err(RxError::HardReset);
+            }
+            if core::mem::take(&mut self.detach_unreported) {
+                return Err(RxError::Detached);
             }
             if !self.rx_pending && self.partial.is_none() {
                 let cc_tick = self.cc_watch_us();
@@ -828,6 +836,7 @@ impl<I2C: I2c, D: DelayNs, P: InterruptLine> Fusb302<I2C, D, P> {
     fn detached(&mut self) {
         use regs::switches1;
         self.attached = None;
+        self.detach_unreported = true;
         self.rp_gone_left_us = None;
         let sw1 = self.shadow[addr::SWITCHES1 as usize];
         self.shadow[addr::SWITCHES1 as usize] = sw1 & !(switches1::AUTO_CRC | switches1::TXCC1 | switches1::TXCC2);
@@ -1273,6 +1282,9 @@ pub enum RxError<E> {
     HardReset,
     /// The message did not fit the caller's buffer and was dropped.
     TooLong,
+    /// The source went away ([`VbusSense`]): reported once per detach, after the messages read before it, and not
+    /// at all when an attach came first. Nothing more arrives until the next [`Fusb302::wait_attached`].
+    Detached,
 }
 
 /// Errors of [`Fusb302::transmit`] and [`Fusb302::transmit_hard_reset`].
@@ -1307,7 +1319,8 @@ impl<I2C: I2c, D: DelayNs, P: InterruptLine> usbpd_traits::Driver for Fusb302<I2
         match Fusb302::receive(self, buffer).await {
             Ok(n) => Ok(n),
             Err(RxError::HardReset) => Err(usbpd_traits::DriverRxError::HardReset),
-            Err(RxError::TooLong) => Err(usbpd_traits::DriverRxError::Discarded),
+            // usbpd's Driver has no word for a detach: callers that need it use the inherent `receive`.
+            Err(RxError::TooLong | RxError::Detached) => Err(usbpd_traits::DriverRxError::Discarded),
             // The protocol layer retries a discarded receive at once: back off a poll interval first.
             Err(RxError::I2c(_)) => {
                 self.delay.delay_us(self.cfg.poll_interval_us).await;

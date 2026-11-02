@@ -662,13 +662,8 @@ fn detach_and_reattach() {
     let mut d = attached(&sim, Config::default(), CcPin::Cc1);
     sim.detach();
     let mut buf = [0u8; 30];
-    block_on(async {
-        futures::future::select(Box::pin(d.receive(&mut buf)), futures::future::ready(())).await;
-    });
-    // The next status read sees VBUS gone.
-    block_on(async {
-        futures::future::select(Box::pin(d.receive(&mut buf)), futures::future::ready(())).await;
-    });
+    // I_VBUSOK wakes the waiting receive, and it ends.
+    assert_eq!(run_for(&sim, 10, d.receive(&mut buf)), Some(Err(RxError::Detached)));
     assert_eq!(d.attached(), None);
     sim.attach_source(CcPin::Cc2, RpLevel::Default);
     let a = block_on(d.wait_attached()).unwrap();
@@ -770,8 +765,10 @@ fn without_vbus_detach_comes_from_cc_after_the_debounce() {
     // One cc_poll_us until the first look, then pd_debounce_us: not before.
     assert_eq!(run_for(&sim, 35, d.receive(&mut buf)).map(|r| r.is_ok()), None);
     assert!(d.attached().is_some());
-    assert_eq!(run_for(&sim, 25, d.receive(&mut buf)).map(|r| r.is_ok()), None);
+    assert_eq!(run_for(&sim, 25, d.receive(&mut buf)), Some(Err(RxError::Detached)));
     assert_eq!(d.attached(), None);
+    // Said once: the next receive waits.
+    assert_eq!(run_for(&sim, 100, d.receive(&mut buf)), None);
     // No more GoodCRCs, and no need of any further wake-up to say so.
     assert_eq!(sim.reg(regs::addr::SWITCHES1) & regs::switches1::AUTO_CRC, 0);
     assert_eq!(sim.reg(regs::addr::SWITCHES1) & 0x03, 0);
@@ -795,7 +792,7 @@ fn detach_works_without_an_int_line_too() {
     block_on(d.wait_attached()).unwrap();
     let mut buf = [0u8; 30];
     sim.set_rp(false);
-    assert_eq!(run_for(&sim, 40, d.receive(&mut buf)).map(|r| r.is_ok()), None);
+    assert_eq!(run_for(&sim, 40, d.receive(&mut buf)), Some(Err(RxError::Detached)));
     assert_eq!(d.attached(), None);
 }
 

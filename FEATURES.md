@@ -13,8 +13,8 @@ another crate (0.2.2): `publish = false` until it gets a free name.
   outcome) in one 14-register write; 4 transactions.
 - 🧪 FUSB-2 sink attach: VBUSOK (without it: FUSB-12), then BC_LVL on CC1 and CC2 (measure switch batched with the
   read), BMC driver, measure and AUTO_CRC on the Rp side, FIFOs flushed and PD logic reset; Rp level (default, 1.5 A,
-  3 A). Detach on VBUSOK falling, also the VBUS drop of a Hard Reset: the next `wait_attached` attaches again. A detach does
-  not end a `receive` that is waiting; `attached()` says so. Source and DRP roles: FUSB-10.
+  3 A). Detach on VBUSOK falling, also the VBUS drop of a Hard Reset: the next `wait_attached` attaches again. A detach ends
+  a waiting `receive` with `RxError::Detached`, once (usbpd's `Driver` sees `Discarded`: it has no word for it). Source and DRP roles: FUSB-10.
 - 🧪 FUSB-3 receive: status block 0x3C-0x42 + first RX FIFO bytes (FUSB-13) + Status1 in one transaction, the rest of a
   message + CRC + Status1 in a second; queued messages read without waiting; software CRC check; GoodCRC dropped (chip already reported I_TXSENT); cancel safe between transactions;
   `speculative_fifo_read = false` reads the FIFO only after the status (1 more transaction). Open on hardware:

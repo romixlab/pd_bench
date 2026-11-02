@@ -11,6 +11,12 @@ All notable changes to this project are documented here. The format follows
   adds decode via usbpd 3.x's parser, JSON lines in and out, `merge_logs` by host time, and a `pd-log` bin
   (`print`, `merge`) with completions, colour and `--version` with the build's git SHA (LOG-1).
 
+### Changed
+
+- `fusb302`: **Breaking:** `receive` ends with the new `RxError::Detached` when the source goes away, in both
+  `VbusSense` modes, instead of waiting on; the `usbpd_traits::Driver` impl reports it as `Discarded` (FUSB-2,
+  FUSB-12).
+
 ## [0.1.1] - 2026-11-02
 
 ### Added
