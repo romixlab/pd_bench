@@ -5,6 +5,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-02
+
 ### Added
 
 - `pd_log`: `Record` (direction, SOP, device/host time, outcome, raw bytes), `no_std`, no alloc; feature `std`

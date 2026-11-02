@@ -201,7 +201,7 @@ dependencies = [
 
 [[package]]
 name = "fusb302"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "defmt 1.2.0",
  "embassy-futures",
@@ -389,7 +389,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "pd_log"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anstream",
  "anstyle",
@@ -404,7 +404,7 @@ dependencies = [
 
 [[package]]
 name = "pd_sink"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "embassy-futures",
  "embedded-hal-async",
