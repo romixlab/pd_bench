@@ -5,6 +5,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-11-02
+
 ### Tested
 
 - `fusb302` on hardware (FUSB-9): the ZY12PDN's FUSB302B through rePort B200A 027 against Donguru's UCPD2 source,
