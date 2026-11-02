@@ -79,4 +79,26 @@ same way and a pair harness can line up one exchange from both ends.
   build's git SHA). Host-tested only: no hardware or firmware integration yet (`dg pd log` / the rePort sink are
   later pieces of the rePort PD plan, P2424#2nov-1913).
 
+## PD sink (SINK)
+
+Crate `pd_sink/` (std, tokio): usbpd 3.0's sink policy engine on a PHY, generic (no rePort or board code; the rePort
+wiring, power sequence and CLI are usb_io_fw HOST-7).
+
+- 🧪 SINK-1 sink library: `PdSink` runs usbpd's sink policy engine over a `SinkPhy` (implemented for `fusb302`) with
+  usbpd's timers on tokio time (`TokioTimer`, and `TokioDelay` for the driver). Every RX and TX message, and each hard
+  reset, goes into a `pd_log::Record` with host time and the caller's device time (`Clock`); GoodCRCs are left out
+  (the chip handles them). `Event`s: attach, message, capabilities, request, contract, hard and soft reset, detach;
+  the contract (PDO, kind, voltage, current, revision, RDO) also in a `watch` channel. A detach (fusb302's
+  `RxError::Detached`) drops the engine and starts a new one at the next attach. After a hard reset, a PHY without
+  VBUS sense waits up to `hard_reset_wait` (2.5 s) for the source's first message before SinkWaitCapTimer starts
+  (§8.3.3.3.9): without it the sink hard-resets a source still in tSrcRecover. Stops on `PartnerUnresponsive` (3
+  hard resets) or ErrorRecovery. Host-tested on `fusb302::sim` with paused tokio time, with and without VBUS sense:
+  fixed 5 V, hard reset from either side, soft reset, detach and attach, every message in the log, 1 I2C transaction
+  per received message (2-PDO caps) and per Request. Hardware: usb_io_fw HOST-7 and M1 (P2424#2nov-1923b).
+- 🧪 SINK-2 policies and test knobs: `Policy::HighestPower` (fixed PDOs, most watts, then the higher voltage),
+  `Policy::Fixed` (a voltage, a current or the PDO's maximum, Capability Mismatch over it), `Policy::Pps` (20 mV / 50
+  mA steps; usbpd repeats the request every 5 s as keep-alive); a PDO not offered falls back to vSafe5V and says so
+  (`Choice::fallback`). `SinkControl::set_policy` while running requests again. `request_delay` holds the Request back
+  after a Source_Capabilities, for testing a source against a late Request.
+
 ## Dropped and superseded

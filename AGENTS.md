@@ -6,7 +6,9 @@ Guidance for AI agents and contributors. Read this before changing code.
 
 - `fusb302/`: `no_std` FUSB302(B) driver over embedded-hal-async, batched I2C transactions, implements
   `usbpd_traits::Driver`; feature `sim` adds a register-level simulated FUSB302 for host tests.
-- `pd_bench/` (planned): the PC-driven USB PD sink bench on top of it.
+- `pd_log/`: PD message records (`no_std` core), decode with usbpd, JSON lines, merge; the `pd-log` bin.
+- `pd_sink/`: std/tokio USB PD sink on usbpd's policy engine over a `SinkPhy` (fusb302), policies, events, log.
+  Board wiring lives in the caller (usb_io_fw), never here.
 
 ## FEATURES.md is the source of truth
 

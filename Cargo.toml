@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["fusb302", "pd_log"]
+members = ["fusb302", "pd_log", "pd_sink"]
 
 [workspace.package]
 version = "0.1.1"

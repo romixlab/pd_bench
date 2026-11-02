@@ -10,6 +10,11 @@ All notable changes to this project are documented here. The format follows
 - `pd_log`: `Record` (direction, SOP, device/host time, outcome, raw bytes), `no_std`, no alloc; feature `std`
   adds decode via usbpd 3.x's parser, JSON lines in and out, `merge_logs` by host time, and a `pd-log` bin
   (`print`, `merge`) with completions, colour and `--version` with the build's git SHA (LOG-1).
+- `pd_sink`: new crate, a USB PD sink on usbpd 3.0's policy engine over a `SinkPhy` (`fusb302` implements it), on
+  tokio time: every message as a `pd_log::Record`, `Event`s and a contract `watch`, restart after a detach, a wait
+  for the source after a hard reset when the PHY has no VBUS sense (SINK-1).
+- `pd_sink`: `Policy` (highest power, fixed voltage, PPS with usbpd's keep-alive, vSafe5V fallback), changeable while
+  running, and a request delay for late-Request tests against a source (SINK-2).
 
 ### Changed
 

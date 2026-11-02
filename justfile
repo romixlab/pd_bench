@@ -8,7 +8,7 @@ default:
 test *flags:
     if [ "{{flags}}" = "--changed" ]; then tpm test changed -- cargo nextest run --workspace --all-features; else {{just_executable()}} test-all {{flags}}; fi
 
-# Host tests (the driver against its simulated FUSB302, pd_log's decode/JSON/merge) plus a no_std build for an MCU
+# Host tests (the driver and pd_sink against the simulated FUSB302, pd_log's decode/JSON/merge) plus a no_std build for an MCU
 test-all:
     cargo test --workspace --all-features --quiet
     cargo check -p fusb302 --target thumbv6m-none-eabi
