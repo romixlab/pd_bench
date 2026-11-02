@@ -5,6 +5,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `pd_log`: `Record` (direction, SOP, device/host time, outcome, raw bytes), `no_std`, no alloc; feature `std`
+  adds decode via usbpd 3.x's parser, JSON lines in and out, `merge_logs` by host time, and a `pd-log` bin
+  (`print`, `merge`) with completions, colour and `--version` with the build's git SHA (LOG-1).
+
 ## [0.1.1] - 2026-11-02
 
 ### Added

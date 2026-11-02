@@ -8,16 +8,18 @@ default:
 test *flags:
     if [ "{{flags}}" = "--changed" ]; then tpm test changed -- cargo nextest run --workspace --all-features; else {{just_executable()}} test-all {{flags}}; fi
 
-# Host tests (the driver against its simulated FUSB302) plus a no_std build for an MCU
+# Host tests (the driver against its simulated FUSB302, pd_log's decode/JSON/merge) plus a no_std build for an MCU
 test-all:
     cargo test --workspace --all-features --quiet
     cargo check -p fusb302 --target thumbv6m-none-eabi
+    cargo check -p pd_log --target thumbv6m-none-eabi
 
 # Format check and clippy without warnings, host and MCU
 lint:
     cargo fmt --all --check
     cargo clippy --workspace --all-targets --all-features -- -D warnings
     cargo clippy -p fusb302 --target thumbv6m-none-eabi -- -D warnings
+    cargo clippy -p pd_log --target thumbv6m-none-eabi -- -D warnings
 
 # Library only so far: nothing to install on this PC
 install: test

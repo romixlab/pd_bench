@@ -67,4 +67,16 @@ another crate (0.2.2): `publish = false` until it gets a free name.
   partner signals; a VBUS pin that isn't wired, Rp and VBUS moving on their own (Rp removal, Hard Reset), what an
   empty RX FIFO reads as; partner messages mid-transaction (race tests), injected NACKs; transaction counter.
 
+## PD message log (LOG)
+
+Crate `pd_log/`. Shared by the rePort sink (usb_io_fw) and Donguru's source (typec_dongle), so both sides log the
+same way and a pair harness can line up one exchange from both ends.
+
+- 🧪 LOG-1 `Record` (direction, SOP, device time in µs, host time, outcome, raw header + payload bytes), `no_std`,
+  no alloc, `Copy`; feature `std` adds decode with usbpd 3.x's parser (tracking each source's last
+  `Source_Capabilities` so a `Request`'s PDO kind resolves), JSON lines in and out (serde), `merge_logs` (stable
+  sort by host time), and a `pd-log` bin (`print`, `merge`; shell completions, colour, `--version` with the
+  build's git SHA). Host-tested only: no hardware or firmware integration yet (`dg pd log` / the rePort sink are
+  later pieces of the rePort PD plan, P2424#2nov-1913).
+
 ## Dropped and superseded
