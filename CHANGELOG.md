@@ -5,6 +5,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Tested
+
+- `fusb302` on hardware (FUSB-9): the ZY12PDN's FUSB302B through rePort B200A 027 against Donguru's UCPD2 source,
+  without VBUS sense. Source_Capabilities to Request p50 7.5 ms, max 9.7 ms (tReceiverResponse 15 ms), one I2C
+  transaction per message; the speculative read into an empty RX FIFO, the RX race, SPECREV in GoodCRC and attach
+  under CC activity all checked. Found, not fixed: SINK-3 (no attach after the sink's own hard reset, seen once) and
+  SINK-4 (a TX record's host time comes from the confirm read).
+
 ## [0.2.0] - 2026-11-02
 
 ### Added

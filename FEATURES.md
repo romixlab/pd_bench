@@ -36,8 +36,18 @@ another crate (0.2.2): `publish = false` until it gets a free name.
 - 🧪 FUSB-8 `Stats`: transactions in total, per received message (last, max), per transmitted message (last, max),
   confirm reads, GoodCRCs dropped, CRC mismatches, FIFO desyncs, races kept / dropped, second FIFO reads (FUSB-13),
   hard resets.
-- 💡 FUSB-9 hardware run: ZY12PDN's FUSB302B through rePort (B200A, omarchy-m1), Source_Capabilities -> Request
-  against tReceiverResponse 15 ms, transactions from `Stats`; empty-FIFO reads, the RX race and SPECREV 10 checked.
+- ✅ FUSB-9 hardware run: ZY12PDN's FUSB302B through rePort (B200A 027, firmware 0.10.26, gpd-omarchy, 2 Nov 2026,
+  usb_io_fw HOST-7 M1) against Donguru B153A's UCPD2 source, `VbusSense::None`, I2C 400 kHz urgent, INT_N on an IO.
+  Source_Capabilities -> Request against tReceiverResponse 15 ms: p50 7.5 ms, p90 8.6 ms, max 9.7 ms in 26
+  negotiations (GoodCRC of the caps to the end of the Request, Donguru's device time). One transaction per
+  received message (1-PDO caps, Accept, PS_RDY) and per Request, one confirm read. Empty RX FIFO: every Accept and
+  PS_RDY (7 bytes) read 15 into the FIFO, over 100 of them in the runs, no CRC mismatch or desync and every message
+  decoded, so the chip takes the speculative read (`speculative_read_len` stays 15); the bytes it returns were not
+  dumped. RX race: `rx_race_kept` and `rx_race_dropped` 0 in 81 messages. SPECREV: the automatic GoodCRC carries
+  10 (PD 3.0) and Donguru takes it. ACTIVITY before attach: 10 of 10 cold starts attached while the source was
+  already sending Source_Capabilities, and reached a contract. `rx_second_reads` counted one per transmitted
+  message (26 of 26 TX), not per received one: it counts the GoodCRC drain of the TX confirm too. Seen, not
+  explained: 5 of 155 messages from Donguru needed its retry, the chip's GoodCRC missing (2) or garbled (3).
 - 💡 FUSB-10 source and DRP roles: Rp (HOST_CUR) and Rd detection per Table 6, toggle (Table 4).
 - 💡 FUSB-11 SOP' / SOP'' and their debug variants (ENSOP*, RX tokens of Table 42), needs a `Driver` that carries
   the SOP type.
@@ -100,5 +110,14 @@ wiring, power sequence and CLI are usb_io_fw HOST-7).
   mA steps; usbpd repeats the request every 5 s as keep-alive); a PDO not offered falls back to vSafe5V and says so
   (`Choice::fallback`). `SinkControl::set_policy` while running requests again. `request_delay` holds the Request back
   after a Source_Capabilities, for testing a source against a late Request.
+
+- 🐛 SINK-3 no attach after the sink's own hard reset (seen once, M1, 2 Nov 2026): a Request sent late got
+  RetryFail, Soft_Reset RetryFail, the sink sent Hard Reset, reported `Detached` and did not attach again in the
+  next 8 s, though Donguru showed `attached`. That run was Donguru's `pd log --restart` with an overridden
+  SenderResponseTimer, which also left Donguru's log empty, so the source side may be the cause; Donguru's own hard
+  resets (7 in a row) were followed by a new attach each time. Reproduce in Donguru's late-Request cases.
+- 🐛 SINK-4 a TX record's host time is when the TX confirm read came back, not when the message went out: in a
+  merged log the rePort's Request shows about 4-5 ms after Donguru received it, after Donguru's Accept and PS_RDY.
+  Stamp it when the TX FIFO write returns (the outcome stays from the confirm).
 
 ## Dropped and superseded
