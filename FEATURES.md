@@ -127,8 +127,10 @@ wiring, power sequence and CLI are usb_io_fw HOST-7).
   shows the Rp again, and Donguru, which only looks for Rd, stays `attached`. Fixed by FUSB-14. Sim test
   `a_chip_reset_after_the_sinks_hard_reset_is_a_detach_and_an_attach`: no GoodCRC, the sink's hard reset, a chip
   reset, then a detach, an attach and a contract. Not reproduced on hardware yet.
-- 🐛 SINK-4 a TX record's host time is when the TX confirm read came back, not when the message went out: in a
-  merged log the rePort's Request shows about 4-5 ms after Donguru received it, after Donguru's Accept and PS_RDY.
-  Stamp it when the TX FIFO write returns (the outcome stays from the confirm).
+- 🧪 SINK-4 a sent message's host time: in M1 a TX record's host time was when the TX confirm read came back, so in
+  a merged log rePort's Request showed about 4-5 ms after Donguru received it, after Donguru's Accept and PS_RDY.
+  Now `SinkPhy::transmit` gets a `written` hook, called when the TX FIFO write returns (`fusb302::transmit_with`),
+  and the record takes its host time there; the outcome and the device time still come after the confirm.
+  Sim test `a_sent_message_has_the_host_time_it_went_out` (a PHY whose confirm comes 4 ms late).
 
 ## Dropped and superseded

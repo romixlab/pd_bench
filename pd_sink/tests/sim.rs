@@ -647,3 +647,65 @@ async fn a_chip_reset_after_the_sinks_hard_reset_is_a_detach_and_an_attach() {
     )));
     assert_eq!(sink.phy().stats().chip_resets, 1);
 }
+
+/// A PHY whose TX outcome comes 4 ms after the message went out, as over rePort's I2C (a confirm read 2-4 ms later).
+struct SlowConfirm<P>(P);
+
+impl<P: pd_sink::SinkPhy> pd_sink::SinkPhy for SlowConfirm<P> {
+    async fn wait_attached(&mut self) {
+        self.0.wait_attached().await
+    }
+
+    async fn receive(&mut self, buf: &mut [u8]) -> Result<usize, pd_sink::PhyRxError> {
+        self.0.receive(buf).await
+    }
+
+    async fn transmit(&mut self, data: &[u8], written: impl FnOnce()) -> Result<(), pd_sink::PhyTxError> {
+        let r = self.0.transmit(data, written).await;
+        sleep(4 * MS).await;
+        r
+    }
+
+    async fn transmit_hard_reset(&mut self) -> Result<(), pd_sink::PhyTxError> {
+        self.0.transmit_hard_reset().await
+    }
+}
+
+/// SINK-4: a sent message's host time is when it went to the chip, not when its GoodCRC was read back: in a merged
+/// log the Request sits before the source's Accept, not after it.
+#[tokio::test(start_paused = true)]
+async fn a_sent_message_has_the_host_time_it_went_out() {
+    let sim = Sim::new();
+    let mut phy = board(&sim);
+    phy.init().await.unwrap();
+    let t0 = Instant::now();
+    let cfg = SinkConfig {
+        log_source: "report".into(),
+        ..SinkConfig::default()
+    };
+    let (mut sink, rx) = PdSink::new(SlowConfirm(phy), TestClock(t0), cfg);
+    let mut events = Events { rx, seen: Vec::new() };
+    sim.attach_source(CcPin::Cc1, RpLevel::Current3A0);
+    let mut src = Source::new(&sim);
+    let seen_us = with_sink(&mut sink, async {
+        events.attached().await;
+        src.send(SOURCE_CAPS, &[fixed_pdo(5_000, 3_000)]);
+        src.sent(30).await;
+        let seen_us = t0.elapsed().as_micros() as u64;
+        src.send(ACCEPT, &[]);
+        sleep(30 * MS).await;
+        src.send(PS_RDY, &[]);
+        events.contract(50).await;
+        seen_us
+    })
+    .await;
+    let records = events.records();
+    let req = records
+        .iter()
+        .find(|r| r.direction == Direction::Tx)
+        .expect("the Request is logged");
+    // The source saw the Request within a poll of the test (1 ms) of the FIFO write; the confirm came 4 ms later.
+    assert!(req.host_time_us <= seen_us, "{} > {seen_us}", req.host_time_us);
+    assert!(req.host_time_us + 1_000 >= seen_us, "{} vs {seen_us}", req.host_time_us);
+    assert_eq!(req.outcome, Outcome::Ok);
+}

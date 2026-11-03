@@ -8,11 +8,19 @@ All notable changes to this project are documented here. The format follows
 ### Added
 
 - `fusb302`: `Stats::chip_resets`, and `Sim::power_on_reset` for tests (FUSB-14).
+- `fusb302`: `transmit_with(data, written)`, `transmit` that calls `written` once the TX FIFO write returned (SINK-4).
+
+### Changed
+
+- `pd_sink`: **Breaking:** `SinkPhy::transmit` takes a `written` hook, called when the message went to the chip
+  (SINK-4).
 
 ### Fixed
 
 - `fusb302`: a chip that lost its configuration to a supply dip is configured again while unattached. Until now it
   never attached again: its measure block was off and INT_N masked (FUSB-14, SINK-3).
+- `pd_sink`: a sent message's log record has the host time it went to the chip, not the time its TX confirm was
+  read back: a merged log showed rePort's Request after the source's Accept (SINK-4).
 
 ## [0.2.1] - 2026-11-02
 

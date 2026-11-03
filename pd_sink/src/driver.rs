@@ -64,13 +64,18 @@ impl<'a, P: SinkPhy, C: Clock> LoggedDriver<'a, P, C> {
     }
 
     fn log(&self, direction: Direction, outcome: Outcome, bytes: &[u8]) {
+        self.log_at(direction, outcome, bytes, None);
+    }
+
+    /// [`log`](Self::log) with the host time taken earlier, or now without one.
+    fn log_at(&self, direction: Direction, outcome: Outcome, bytes: &[u8], host_time_us: Option<u64>) {
         let s = self.shared;
         let record = Record {
             source: s.log_source,
             direction,
             sop: Sop::Sop,
             device_time_us: s.clock.device_time_us(),
-            host_time_us: s.clock.host_time_us(),
+            host_time_us: host_time_us.unwrap_or_else(|| s.clock.host_time_us()),
             outcome,
             // A PHY hands over at most MAX_PAYLOAD bytes; anything longer is cut there.
             raw: RawFrame::new(&bytes[..bytes.len().min(MAX_PAYLOAD)]).expect("cut to MAX_PAYLOAD"),
@@ -120,14 +125,17 @@ impl<P: SinkPhy, C: Clock> Driver for LoggedDriver<'_, P, C> {
     }
 
     async fn transmit(&mut self, data: &[u8]) -> Result<(), DriverTxError> {
-        let result = self.phy.transmit(data).await;
+        // The host time of a sent message is when it went to the chip, not when the GoodCRC was read back (SINK-4).
+        let clock = &self.shared.clock;
+        let mut written = None;
+        let result = self.phy.transmit(data, || written = Some(clock.host_time_us())).await;
         // Anything but a GoodCRC is RetryFail: pd_log has no outcome for "not sent".
         let outcome = if result.is_ok() {
             Outcome::Ok
         } else {
             Outcome::RetryFail
         };
-        self.log(Direction::Tx, outcome, data);
+        self.log_at(Direction::Tx, outcome, data, written);
         match result {
             Ok(()) => {
                 if control_type(data) == Some(ControlMessageType::SoftReset) {

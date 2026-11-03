@@ -39,8 +39,9 @@ pub trait SinkPhy {
     /// while it waits: usbpd drops it when a timer runs out.
     fn receive(&mut self, buf: &mut [u8]) -> impl Future<Output = Result<usize, PhyRxError>>;
 
-    /// Send one SOP message and wait for its GoodCRC.
-    fn transmit(&mut self, data: &[u8]) -> impl Future<Output = Result<(), PhyTxError>>;
+    /// Send one SOP message and wait for its GoodCRC. Call `written` once the message is handed to the chip (the
+    /// TX FIFO written), before the wait: the log's time of the message.
+    fn transmit(&mut self, data: &[u8], written: impl FnOnce()) -> impl Future<Output = Result<(), PhyTxError>>;
 
     /// Send Hard Reset signalling.
     fn transmit_hard_reset(&mut self) -> impl Future<Output = Result<(), PhyTxError>>;
@@ -66,8 +67,8 @@ impl<I2C: I2c, D: DelayNs, P: InterruptLine> SinkPhy for Fusb302<I2C, D, P> {
         }
     }
 
-    async fn transmit(&mut self, data: &[u8]) -> Result<(), PhyTxError> {
-        Fusb302::transmit(self, data).await.map_err(tx_error)
+    async fn transmit(&mut self, data: &[u8], written: impl FnOnce()) -> Result<(), PhyTxError> {
+        Fusb302::transmit_with(self, data, written).await.map_err(tx_error)
     }
 
     async fn transmit_hard_reset(&mut self) -> Result<(), PhyTxError> {

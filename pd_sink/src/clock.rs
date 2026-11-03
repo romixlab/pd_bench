@@ -3,7 +3,8 @@
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Times for a [`pd_log::Record`], asked right after a message was received or its transmit finished.
+/// Times for a [`pd_log::Record`]: asked right after a message was received; for a sent one the host time when
+/// its TX FIFO write returned, the device time after its outcome came.
 pub trait Clock {
     /// Host time (UTC) in microseconds since the Unix epoch.
     fn host_time_us(&self) -> u64;

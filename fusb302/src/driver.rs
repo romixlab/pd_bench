@@ -707,6 +707,12 @@ impl<I2C: I2c, D: DelayNs, P: InterruptLine> Fusb302<I2C, D, P> {
     /// (I_TXSENT) or gave up after its retries (I_RETRYFAIL, Table 35). The message goes out in one FIFO write:
     /// SOP tokens, PACKSYM, the bytes, JAM_CRC, EOP, TXOFF and TXON (Table 41); the oscillator stays on (Table 27).
     pub async fn transmit(&mut self, data: &[u8]) -> Result<(), TxError<I2C::Error>> {
+        self.transmit_with(data, || {}).await
+    }
+
+    /// [`transmit`](Self::transmit), calling `written` as soon as the FIFO write returned: the message is on its way
+    /// then, the GoodCRC still to come. A log takes its time there; the outcome comes after.
+    pub async fn transmit_with(&mut self, data: &[u8], written: impl FnOnce()) -> Result<(), TxError<I2C::Error>> {
         use regs::tx_token::*;
         if data.len() < 2 || data.len() > MAX_MESSAGE_LEN {
             return Err(TxError::InvalidLength);
@@ -724,6 +730,7 @@ impl<I2C: I2c, D: DelayNs, P: InterruptLine> Fusb302<I2C, D, P> {
         self.events.interrupt &= !regs::interrupt::I_COLLISION;
         let before = self.stats.transactions;
         self.write_raw(&buf[..10 + n]).await.map_err(TxError::I2c)?;
+        written();
         let used = (self.stats.transactions - before) as u8;
         self.stats.tx_messages += 1;
         self.stats.last_tx_transactions = used;
