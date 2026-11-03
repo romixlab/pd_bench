@@ -67,6 +67,9 @@ another crate (0.2.2): `publish = false` until it gets a free name.
   without a message did: FUSB-9 has to show that the chip takes it, `speculative_read_len = 7` is the way back.
   `Config::first_transaction_read_len` is what a bus has to carry per transaction (23 bytes at the default); on
   ww_i2c that is `max_read_len`, `max_write_read_len` only limits the write of a plain register read.
+  The chip takes the read past a message's end: M1's missing and garbled GoodCRCs were Donguru's (typec_dongle FW-62).
+  Reads of 15 or 35 bytes from the FIFO without pause during a partner's messages left the retry rate where it was
+  (rePort 027, ZY12PDN's FUSB302B, 3 Nov 2026, 400 kHz: 3.7-4.1% against 3.5% without them), so the default stays 15.
 - 🧪 FUSB-14 chip reset recovery: a dip of the chip's supply puts every register back at its reset value
   (§Power Up, Initialization and Reset). Power at 0x01 turns the measure block off (Table 27), so BC_LVL stays 00
   and no attach comes, and Control0's INT_MASK (0x24, Table 22) keeps INT_N high. Unattached, `wait_attached` reads
