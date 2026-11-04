@@ -3,8 +3,8 @@
 default:
     @just --list
 
-# The tests. `just test`: all of them (test-all), the run of the `tpm land` gate. `just test --changed`: only the
-# workspace crates changed against main and the crates that depend on them (tpm test changed).
+# The tests. `just test`: all of them (test-all), the run of the merge gate. `just test --changed`: only the
+# workspace crates changed against main and the crates that depend on them.
 test *flags:
     if [ "{{flags}}" = "--changed" ]; then tpm test changed -- cargo nextest run --workspace --all-features; else {{just_executable()}} test-all {{flags}}; fi
 

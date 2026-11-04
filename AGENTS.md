@@ -16,7 +16,7 @@ Guidance for AI agents and contributors. Read this before changing code.
 per area (`FUSB-1`, `SIM-1`, ...).
 
 - Read the relevant area before starting. Name IDs with a short slug when talking to the user (`FUSB-3 batched-rx`);
-  commit messages, CHANGELOG and code `TODO`s keep the bare ID. New ids come from `tpm work claim AREA`.
+  commit messages, CHANGELOG and code `TODO`s keep the bare ID. New ids are the next free number in that area.
 - Update it in the same commit as the code. ✅ for anything touching hardware means tested on a board: say which.
   Built but not tested on hardware is 🧪. Never renumber or reuse IDs; obsolete items go to *Dropped and superseded*.
 

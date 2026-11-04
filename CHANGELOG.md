@@ -5,6 +5,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- docs: internal references removed.
+
 ## [0.3.0] - 2026-11-03
 
 ### Added

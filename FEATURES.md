@@ -36,7 +36,7 @@ another crate (0.2.2): `publish = false` until it gets a free name.
 - 🧪 FUSB-8 `Stats`: transactions in total, per received message (last, max), per transmitted message (last, max),
   confirm reads, GoodCRCs dropped, CRC mismatches, FIFO desyncs, races kept / dropped, second FIFO reads (FUSB-13),
   hard resets.
-- ✅ FUSB-9 hardware run: ZY12PDN's FUSB302B through rePort (B200A 027, firmware 0.10.26, gpd-omarchy, 2 Nov 2026,
+- ✅ FUSB-9 hardware run: ZY12PDN's FUSB302B through rePort (B200A 027, firmware 0.10.26, one of our dev machines, 2 Nov 2026,
   usb_io_fw HOST-7 M1) against Donguru B153A's UCPD2 source, `VbusSense::None`, I2C 400 kHz urgent, INT_N on an IO.
   Source_Capabilities -> Request against tReceiverResponse 15 ms: p50 7.5 ms, p90 8.6 ms, max 9.7 ms in 26
   negotiations (GoodCRC of the caps to the end of the Request, Donguru's device time). One transaction per
@@ -98,7 +98,7 @@ same way and a pair harness can line up one exchange from both ends.
   `Source_Capabilities` so a `Request`'s PDO kind resolves), JSON lines in and out (serde), `merge_logs` (stable
   sort by host time), and a `pd-log` bin (`print`, `merge`; shell completions, colour, `--version` with the
   build's git SHA). Host-tested only: no hardware or firmware integration yet (`dg pd log` / the rePort sink are
-  later pieces of the rePort PD plan, P2424#2nov-1913).
+  later pieces of the planned rePort PD work).
 
 ## PD sink (SINK)
 
@@ -115,7 +115,7 @@ wiring, power sequence and CLI are usb_io_fw HOST-7).
   (§8.3.3.3.9): without it the sink hard-resets a source still in tSrcRecover. Stops on `PartnerUnresponsive` (3
   hard resets) or ErrorRecovery. Host-tested on `fusb302::sim` with paused tokio time, with and without VBUS sense:
   fixed 5 V, hard reset from either side, soft reset, detach and attach, every message in the log, 1 I2C transaction
-  per received message (2-PDO caps) and per Request. Hardware: usb_io_fw HOST-7 and M1 (P2424#2nov-1923b).
+  per received message (2-PDO caps) and per Request. Hardware: usb_io_fw HOST-7 and M1.
 - 🧪 SINK-2 policies and test knobs: `Policy::HighestPower` (fixed PDOs, most watts, then the higher voltage),
   `Policy::Fixed` (a voltage, a current or the PDO's maximum, Capability Mismatch over it), `Policy::Pps` (20 mV / 50
   mA steps; usbpd repeats the request every 5 s as keep-alive); a PDO not offered falls back to vSafe5V and says so
