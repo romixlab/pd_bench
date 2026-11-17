@@ -6,7 +6,7 @@ default:
 # The tests. `just test`: all of them (test-all), the run of the merge gate. `just test --changed`: only the
 # workspace crates changed against main and the crates that depend on them.
 test *flags:
-    if [ "{{flags}}" = "--changed" ]; then tpm test changed -- cargo nextest run --workspace --all-features; else {{just_executable()}} test-all {{flags}}; fi
+    if [ "{{flags}}" = "--changed" ]; then if command -v changed-tests >/dev/null 2>&1; then f=$(changed-tests) && if [ -n "$f" ]; then cargo nextest run --workspace --all-features -E "$f"; fi; else echo "changed-tests not found; running the full test suite instead" >&2; {{just_executable()}} test-all; fi; else {{just_executable()}} test-all {{flags}}; fi
 
 # Host tests (the driver and pd_sink against the simulated FUSB302, pd_log's decode/JSON/merge) plus a no_std build for an MCU
 test-all:
