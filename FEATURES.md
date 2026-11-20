@@ -37,17 +37,17 @@ another crate (0.2.2): `publish = false` until it gets a free name.
   confirm reads, GoodCRCs dropped, CRC mismatches, FIFO desyncs, races kept / dropped, second FIFO reads (FUSB-13),
   hard resets.
 - ✅ FUSB-9 hardware run: ZY12PDN's FUSB302B through rePort (B200A 027, firmware 0.10.26, one of our dev machines, 2 Nov 2026,
-  usb_io_fw HOST-7 M1) against Donguru B153A's UCPD2 source, `VbusSense::None`, I2C 400 kHz urgent, INT_N on an IO.
+  usb_io_fw HOST-7 M1) against Portwright B153A's UCPD2 source, `VbusSense::None`, I2C 400 kHz urgent, INT_N on an IO.
   Source_Capabilities -> Request against tReceiverResponse 15 ms: p50 7.5 ms, p90 8.6 ms, max 9.7 ms in 26
-  negotiations (GoodCRC of the caps to the end of the Request, Donguru's device time). One transaction per
+  negotiations (GoodCRC of the caps to the end of the Request, Portwright's device time). One transaction per
   received message (1-PDO caps, Accept, PS_RDY) and per Request, one confirm read. Empty RX FIFO: every Accept and
   PS_RDY (7 bytes) read 15 into the FIFO, over 100 of them in the runs, no CRC mismatch or desync and every message
   decoded, so the chip takes the speculative read (`speculative_read_len` stays 15); the bytes it returns were not
   dumped. RX race: `rx_race_kept` and `rx_race_dropped` 0 in 81 messages. SPECREV: the automatic GoodCRC carries
-  10 (PD 3.0) and Donguru takes it. ACTIVITY before attach: 10 of 10 cold starts attached while the source was
+  10 (PD 3.0) and Portwright takes it. ACTIVITY before attach: 10 of 10 cold starts attached while the source was
   already sending Source_Capabilities, and reached a contract. `rx_second_reads` counted one per transmitted
   message (26 of 26 TX), not per received one: it counts the GoodCRC drain of the TX confirm too. Seen, not
-  explained: 5 of 155 messages from Donguru needed its retry, the chip's GoodCRC missing (2) or garbled (3).
+  explained: 5 of 155 messages from Portwright needed its retry, the chip's GoodCRC missing (2) or garbled (3).
 - 💡 FUSB-10 source and DRP roles: Rp (HOST_CUR) and Rd detection per Table 6, toggle (Table 4).
 - 💡 FUSB-11 SOP' / SOP'' and their debug variants (ENSOP*, RX tokens of Table 42), needs a `Driver` that carries
   the SOP type.
@@ -67,7 +67,7 @@ another crate (0.2.2): `publish = false` until it gets a free name.
   without a message did: FUSB-9 has to show that the chip takes it, `speculative_read_len = 7` is the way back.
   `Config::first_transaction_read_len` is what a bus has to carry per transaction (23 bytes at the default); on
   ww_i2c that is `max_read_len`, `max_write_read_len` only limits the write of a plain register read.
-  The chip takes the read past a message's end: M1's missing and garbled GoodCRCs were Donguru's (typec_dongle FW-62).
+  The chip takes the read past a message's end: M1's missing and garbled GoodCRCs were Portwright's (typec_dongle FW-62).
   Reads of 15 or 35 bytes from the FIFO without pause during a partner's messages left the retry rate where it was
   (rePort 027, ZY12PDN's FUSB302B, 3 Nov 2026, 400 kHz: 3.7-4.1% against 3.5% without them), so the default stays 15.
 - 🧪 FUSB-14 chip reset recovery: a dip of the chip's supply puts every register back at its reset value
@@ -90,7 +90,7 @@ another crate (0.2.2): `publish = false` until it gets a free name.
 
 ## PD message log (LOG)
 
-Crate `pd_log/`. Shared by the rePort sink (usb_io_fw) and Donguru's source (typec_dongle), so both sides log the
+Crate `pd_log/`. Shared by the rePort sink (usb_io_fw) and Portwright's source (typec_dongle), so both sides log the
 same way and a pair harness can line up one exchange from both ends.
 
 - 🧪 LOG-1 `Record` (direction, SOP, device time in µs, host time, outcome, raw header + payload bytes), `no_std`,
@@ -123,19 +123,19 @@ wiring, power sequence and CLI are usb_io_fw HOST-7).
   after a Source_Capabilities, for testing a source against a late Request.
 
 - 🧪 SINK-3 attach after a chip reset: seen once in M1 (2 Nov 2026). A Request and a Soft_Reset got no GoodCRC
-  (Donguru, FW-56), the sink sent Hard Reset and reported `Detached` right away. It did not attach again in the
-  next 8 s, while Donguru showed `attached`. Cause, from the sequence: Donguru takes VBUS away after the hard reset,
+  (Portwright, FW-56), the sink sent Hard Reset and reported `Detached` right away. It did not attach again in the
+  next 8 s, while Portwright showed `attached`. Cause, from the sequence: Portwright takes VBUS away after the hard reset,
   the ZY12PDN's rail drops from about 3.2 V to the 2.9 V rePort gives on IO0, and the FUSB302B lost its
   configuration. With Power at its reset value the measure block is off, BC_LVL reads 00 (the detach) and never
-  shows the Rp again, and Donguru, which only looks for Rd, stays `attached`. Fixed by FUSB-14. Sim test
+  shows the Rp again, and Portwright, which only looks for Rd, stays `attached`. Fixed by FUSB-14. Sim test
   `a_chip_reset_after_the_sinks_hard_reset_is_a_detach_and_an_attach`: no GoodCRC, the sink's hard reset, a chip
   reset, then a detach, an attach and a contract. Not reproduced on hardware yet.
 - ✅ SINK-4 a sent message's host time: in M1 a TX record's host time was when the TX confirm read came back, so in
-  a merged log rePort's Request showed about 4-5 ms after Donguru received it, after Donguru's Accept and PS_RDY.
+  a merged log rePort's Request showed about 4-5 ms after Portwright received it, after Portwright's Accept and PS_RDY.
   Now `SinkPhy::transmit` gets a `written` hook, called when the TX FIFO write returns (`fusb302::transmit_with`),
   and the record takes its host time there; the outcome and the device time still come after the confirm.
-  Tested on rePort 027 with the ZY12PDN's FUSB302B against Donguru B153A (3 Nov 2026): in two merged runs of 26
-  Requests the sink's record comes p50 2.0 ms before Donguru's, where M1's came 4.2 ms after.
+  Tested on rePort 027 with the ZY12PDN's FUSB302B against Portwright B153A (3 Nov 2026): in two merged runs of 26
+  Requests the sink's record comes p50 2.0 ms before Portwright's, where M1's came 4.2 ms after.
   Sim test `a_sent_message_has_the_host_time_it_went_out` (a PHY whose confirm comes 4 ms late).
 
 ## Dropped and superseded

@@ -1,4 +1,4 @@
-//! USB PD message logging shared by a rePort sink and Donguru's UCPD2 source, so a pair harness can line up one
+//! USB PD message logging shared by a rePort sink and Portwright's UCPD2 source, so a pair harness can line up one
 //! exchange from both ends.
 //!
 //! - [`Record`]: one message as logged (direction, SOP, device and host time, outcome, raw bytes). `no_std`, no

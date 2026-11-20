@@ -5,6 +5,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Donguru is now Portwright: its logs carry the source `portwright`; old `donguru` logs still read and merge (LOG-1).
+
 ## [0.3.1] - 2026-11-07
 
 ### Changed

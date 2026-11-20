@@ -112,7 +112,7 @@ fn decodes_accept_ps_rdy_good_crc_soft_reset() {
         (ControlMessageType::SoftReset, ControlMessageType::SoftReset),
     ] {
         let bytes = control_bytes(message_type, 0);
-        let r = record("donguru", Direction::Rx, 3000, &bytes);
+        let r = record("portwright", Direction::Rx, 3000, &bytes);
         let message = decoder.decode(&r).expect("control message decodes");
         assert!(message.payload.is_none(), "control messages carry no payload");
         assert!(matches!(message.header.message_type(), MessageType::Control(t) if t == expect));
@@ -162,9 +162,9 @@ fn merge_lines_up_two_logs_by_host_time() {
         ),
         &mut decoder,
     );
-    let donguru_a = Line::decode(
+    let portwright_a = Line::decode(
         record(
-            "donguru",
+            "portwright",
             Direction::Tx,
             50,
             &control_bytes(ControlMessageType::GoodCRC, 0),
@@ -180,9 +180,9 @@ fn merge_lines_up_two_logs_by_host_time() {
         ),
         &mut decoder,
     );
-    let donguru_b = Line::decode(
+    let portwright_b = Line::decode(
         record(
-            "donguru",
+            "portwright",
             Direction::Tx,
             150,
             &control_bytes(ControlMessageType::Accept, 1),
@@ -190,9 +190,32 @@ fn merge_lines_up_two_logs_by_host_time() {
         &mut decoder,
     );
 
-    let merged = pd_log::merge_logs([vec![report_a, report_b], vec![donguru_a, donguru_b]]);
+    let merged = pd_log::merge_logs([vec![report_a, report_b], vec![portwright_a, portwright_b]]);
     let times: Vec<u64> = merged.iter().map(|l| l.record.host_time_us).collect();
     assert_eq!(times, [50, 100, 150, 200]);
     let sources: Vec<&str> = merged.iter().map(|l| l.record.source.as_str()).collect();
-    assert_eq!(sources, ["donguru", "report", "donguru", "report"]);
+    assert_eq!(sources, ["portwright", "report", "portwright", "report"]);
+}
+
+/// Logs written before the product rename say `"donguru"`: they read back and merge beside `"portwright"` lines.
+#[test]
+fn old_donguru_label_reads_back() {
+    let mut decoder = Decoder::new();
+    let mut file = Vec::new();
+    for (source, host_time_us) in [("donguru", 50), ("portwright", 100)] {
+        let line = Line::decode(
+            record(
+                source,
+                Direction::Tx,
+                host_time_us,
+                &control_bytes(ControlMessageType::GoodCRC, 0),
+            ),
+            &mut decoder,
+        );
+        pd_log::write_line(&mut file, &line).unwrap();
+    }
+    let lines: Vec<Line> = pd_log::read_lines(&file[..]).collect::<Result<_, _>>().unwrap();
+    let merged = pd_log::merge_logs([lines]);
+    let sources: Vec<&str> = merged.iter().map(|l| l.record.source.as_str()).collect();
+    assert_eq!(sources, ["donguru", "portwright"]);
 }

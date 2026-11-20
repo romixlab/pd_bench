@@ -1,6 +1,6 @@
 [package]
 name = "pd_log"
-description = "USB PD message records: raw capture, decode, JSON lines, merge; shared by rePort and Donguru logs"
+description = "USB PD message records: raw capture, decode, JSON lines, merge; shared by rePort and Portwright logs"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

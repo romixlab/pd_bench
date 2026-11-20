@@ -1,4 +1,4 @@
-//! The raw record: what both a rePort sink and Donguru's source log for one USB PD message, before decode.
+//! The raw record: what both a rePort sink and Portwright's source log for one USB PD message, before decode.
 
 /// Largest raw message this crate records: header + 7 data objects (USB PD 3.2 Table 6.1), the same budget as
 /// [`fusb302`'s `MAX_MESSAGE_LEN`](https://docs.rs/fusb302) and usbpd's `MAX_DATA_MESSAGE_SIZE`. Extended
@@ -52,8 +52,8 @@ pub enum Outcome {
     HardReset,
 }
 
-/// A short label naming which device logged a record (`"report"`, `"donguru"`), inline and `Copy`: no
-/// allocation, so firmware can hold one too.
+/// A short label naming which device logged a record (`"report"`, `"portwright"`), inline and `Copy`: no
+/// allocation, so firmware can hold one too. Any label reads back: logs from before 20 Nov 2026 say `"donguru"`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Source([u8; MAX_SOURCE_LEN]);
 

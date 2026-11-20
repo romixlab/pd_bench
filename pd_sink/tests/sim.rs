@@ -612,7 +612,7 @@ async fn a_chip_reset_after_the_sinks_hard_reset_is_a_detach_and_an_attach() {
         events.attached().await;
         negotiate(&mut src, &pdos).await;
         events.contract(50).await;
-        // The source stops acknowledging (FW-56 on Donguru) and offers again.
+        // The source stops acknowledging (FW-56 on Portwright) and offers again.
         sim.set_partner_acks(false);
         src.reset_ids();
         src.send(SOURCE_CAPS, &pdos);
