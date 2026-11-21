@@ -67,7 +67,7 @@ another crate (0.2.2): `publish = false` until it gets a free name.
   without a message did: FUSB-9 has to show that the chip takes it, `speculative_read_len = 7` is the way back.
   `Config::first_transaction_read_len` is what a bus has to carry per transaction (23 bytes at the default); on
   ww_i2c that is `max_read_len`, `max_write_read_len` only limits the write of a plain register read.
-  The chip takes the read past a message's end: M1's missing and garbled GoodCRCs were Portwright's (typec_dongle FW-62).
+  The chip takes the read past a message's end: M1's missing and garbled GoodCRCs were Portwright's (portwright FW-62).
   Reads of 15 or 35 bytes from the FIFO without pause during a partner's messages left the retry rate where it was
   (rePort 027, ZY12PDN's FUSB302B, 3 Nov 2026, 400 kHz: 3.7-4.1% against 3.5% without them), so the default stays 15.
 - 🧪 FUSB-14 chip reset recovery: a dip of the chip's supply puts every register back at its reset value
@@ -90,7 +90,7 @@ another crate (0.2.2): `publish = false` until it gets a free name.
 
 ## PD message log (LOG)
 
-Crate `pd_log/`. Shared by the rePort sink (usb_io_fw) and Portwright's source (typec_dongle), so both sides log the
+Crate `pd_log/`. Shared by the rePort sink (usb_io_fw) and Portwright's source, so both sides log the
 same way and a pair harness can line up one exchange from both ends.
 
 - 🧪 LOG-1 `Record` (direction, SOP, device time in µs, host time, outcome, raw header + payload bytes), `no_std`,
