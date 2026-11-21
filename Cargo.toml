@@ -7,3 +7,6 @@ version = "0.3.2"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/vhrdtech/pd_bench"
+
+[profile.dev]
+debug = false
