@@ -26,4 +26,4 @@ install: test
 
 # Bring this PC up to main
 deploy:
-    tpm repos pull pd_bench
+    git pull --ff-only
